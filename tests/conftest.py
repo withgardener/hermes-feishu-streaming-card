@@ -20,7 +20,85 @@ an upstream rename simply stops matching and the test runs again.
 """
 from __future__ import annotations
 
+import atexit
+import os
+from pathlib import Path
+import shutil
+import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
+
 import pytest
+
+# LOCAL PATCH (test isolation): this suite must never talk to the live sidecar
+# or write under the operator's real home. Before 2026-11-16 a plain
+# `pytest tests/unit` on this host inherited HERMES_FEISHU_CARD_EVENT_URL's
+# default (http://127.0.0.1:8765) and the operator's $HOME, so hook/runtime
+# tests posted ownership events to the production sidecar and flipped it to
+# readiness=degraded (runtime_owner_capacity_exceeded). Both levers are set
+# here, before any test module imports the package, because `Path.home()` is
+# read at import time (hermes_feishu_card.process.DEFAULT_STATE_DIR,
+# cli's --config default). HFC_PRESERVE_HOME=1 keeps the real home for a
+# deliberate host inspection run; the event guard below stays active anyway.
+_LIVE_SIDECAR_PORT = 8765
+_DEAD_EVENT_URL = "http://127.0.0.1:9/events"
+
+
+def _isolate_home() -> Path | None:
+    if os.environ.get("HFC_PRESERVE_HOME") == "1":
+        return None
+    pinned = os.environ.get("HFC_TEST_HOME", "").strip()
+    if pinned:
+        # A caller (the local-patch gate, a comparison run) pins the same HOME
+        # shape for every tree so a delta cannot come from the home value.
+        home = Path(pinned).expanduser()
+        home.mkdir(parents=True, exist_ok=True)
+        os.chmod(home, 0o700)
+        (home / ".hermes_feishu_card").mkdir(mode=0o700, exist_ok=True)
+        os.environ["HOME"] = str(home)
+        return home
+    home = Path(tempfile.mkdtemp(prefix="hfc-test-home-", dir=os.environ.get("TMPDIR") or None))
+    os.chmod(home, 0o700)
+    (home / ".hermes_feishu_card").mkdir(mode=0o700, exist_ok=True)
+    os.environ["HOME"] = str(home)
+
+    def restore() -> None:
+        shutil.rmtree(home, ignore_errors=True)
+
+    atexit.register(restore)
+    return home
+
+
+_ISOLATED_HOME = _isolate_home()
+os.environ["HERMES_FEISHU_CARD_EVENT_URL"] = _DEAD_EVENT_URL
+
+_ORIGINAL_URLOPEN = urllib.request.urlopen
+
+
+def _guard_urlopen(url, *args, **kwargs):
+    target = url.full_url if isinstance(url, urllib.request.Request) else str(url)
+    try:
+        parts = urllib.parse.urlsplit(target)
+        port = parts.port
+    except ValueError:
+        parts, port = None, None
+    if port == _LIVE_SIDECAR_PORT and (parts is None or parts.hostname in {
+        "127.0.0.1", "localhost", "::1", "0.0.0.0", None,
+    }):
+        raise urllib.error.URLError(
+            "test isolation: refusing to send an event to the live sidecar port"
+        )
+    return _ORIGINAL_URLOPEN(url, *args, **kwargs)
+
+
+urllib.request.urlopen = _guard_urlopen
+
+
+def pytest_report_header(config):
+    detail = f"home={_ISOLATED_HOME}" if _ISOLATED_HOME else "home=preserved"
+    return f"hfc test isolation: {detail} event_url={_DEAD_EVENT_URL} live-port-blocked={_LIVE_SIDECAR_PORT}"
+
 
 LAYOUT_DIVERGENCE: dict[str, str] = {
     # PATCH-012 hides the content-area tool activity row in every state

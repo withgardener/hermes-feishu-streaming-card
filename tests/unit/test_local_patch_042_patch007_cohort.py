@@ -12,6 +12,12 @@ PATCH-042 accepts exactly one extra whole-file variant. These tests pin that
 contract: only ``gateway.run_turn_runner`` may differ, the upstream pair keeps
 working untouched, and any mixed or extra edit still fails closed.
 
+Both the env var and a repository sibling are searched, so a plain
+``pytest tests/unit`` on this deployment really runs these assertions. For a
+hard gate run ``tools/local_patch_gate.py``: it pins the checkout, runs this
+file together with the PATCH-041 suite, and exits non-zero on any skip, error
+or failure.
+
 The two digests are measured against the v0.23.4 candidate tree, which is built
 by a separate job. Until that tree exists the constants are empty on purpose
 (``local_cohort_pending()``), the runtime path deliberately returns None (still
@@ -60,17 +66,52 @@ PATCH_LINES = (
 )
 
 
-def _root() -> Path:
-    raw = os.environ.get(ENV)
-    if not raw:
-        pytest.skip(
-            f"{ENV} is not set: point it at a {TAG} checkout carrying PATCH-007 "
-            "to verify the measured cohort bytes"
+def _candidates():
+    """Every checkout this deployment could mean, in preference order."""
+    seen: list[Path] = []
+    names = (ENV, "HERMES_DIR", "HFC_HERMES_DIR", "HERMES_AGENT_ROOT")
+    for name in names:
+        value = os.environ.get(name, "").strip()
+        if value:
+            seen.append(Path(value).expanduser())
+    repo = Path(__file__).resolve().parents[2]
+    for sibling in ("worktree-v0234", "hermes-agent", "sandbox-v0234"):
+        seen.append(repo.parent / sibling)
+    home = os.environ.get("HERMES_HOME", "").strip()
+    if home:
+        seen.append(Path(home).expanduser().parent / "hermes-agent")
+    seen.append(Path.home() / ".hermes" / "hermes-agent")
+    unique: list[Path] = []
+    for candidate in seen:
+        if candidate not in unique:
+            unique.append(candidate)
+    return unique
+
+
+def _is_v0234_checkout(root: Path) -> bool:
+    if not (root / TARGET).is_file() or not (root / BAK).is_file():
+        return False
+    try:
+        subprocess.run(
+            ["git", "-C", str(root), "cat-file", "-e", TAG + "^{commit}"],
+            check=True, capture_output=True,
         )
-    root = Path(raw)
-    if not (root / TARGET).is_file():
-        pytest.skip(f"{ENV} does not look like a Hermes checkout: {root}")
-    return root
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return True
+
+
+def _root() -> Path:
+    checked = _candidates()
+    for candidate in checked:
+        if _is_v0234_checkout(candidate):
+            return candidate
+    pytest.skip(
+        f"no {TAG} checkout carrying PATCH-007 was found (tried: "
+        f"{', '.join(str(path) for path in checked)}). Set {ENV}, or run the "
+        "explicit gate: tools/local_patch_gate.py --hermes-root <checkout> "
+        "(that gate fails instead of skipping)."
+    )
 
 
 def _closure_tree(destination: Path, root: Path) -> Path:
@@ -198,4 +239,48 @@ def test_extra_line_in_another_closure_file_fails_closed(tmp_path):
     tree = _closure_tree(tmp_path / "extra", root)
     path = tree / "gateway/run.py"
     path.write_text(path.read_text() + "\n# stray local edit\n")
+    assert topology.source_bytes_0234(tree) is None
+
+
+@requires_measured
+def test_every_target_is_the_published_render_of_the_backup_set():
+    """The whole render set, not just run_turn_runner, must reproduce."""
+    root = _root()
+    targets = sorted(topology.LOCAL_EXPECTED_RENDERED_HASHES_0234)
+    originals = {
+        name: (root / (name + ".hermes_feishu_card.bak")).read_bytes()
+        for name in targets
+    }
+    rendered = decomposed_ownership.render(originals)
+    assert sorted(rendered) == targets
+    for name in targets:
+        digest = sha256(rendered[name]).hexdigest()
+        assert digest == topology.LOCAL_EXPECTED_RENDERED_HASHES_0234[name], name
+        assert sha256((root / name).read_bytes()).hexdigest() == digest, name
+
+
+@requires_measured
+def test_dropped_patch_block_fails_closed(tmp_path):
+    """A partially stripped local block is neither pinned form (not a clean drop)."""
+    root = _root()
+    tree = _closure_tree(tmp_path / "dropped", root)
+    installed = tree / TARGET
+    data = installed.read_bytes()
+    assert PATCH_LINES.encode() in data
+    # Remove one self-contained line of the nine, not the whole block: the whole
+    # block removed is exactly the pristine upstream form, which the first
+    # cohort must accept. The result here stays valid Python, so the rejection
+    # is a byte-contract rejection, not a syntax error.
+    line = '        usage["input_tokens"] = getattr(agent, "session_input_tokens", 0)\n'
+    assert line.encode() in data
+    installed.write_bytes(data.replace(line.encode(), b""))
+    assert topology.source_bytes_0234(tree) is None
+
+
+@requires_measured
+def test_incomplete_closure_fails_closed(tmp_path):
+    """Every closure file or nothing: a missing member cannot pass either cohort."""
+    root = _root()
+    tree = _closure_tree(tmp_path / "partial", root)
+    (tree / "gateway/run.py").unlink()
     assert topology.source_bytes_0234(tree) is None
