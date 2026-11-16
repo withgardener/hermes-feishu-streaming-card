@@ -7,6 +7,17 @@ carries completion state, elapsed time and the tool count.
 """
 from __future__ import annotations
 
+import pytest
+
+# LOCAL PATCH (PATCH-011/012): this module is the upstream contract for the two
+# surfaces this deployment deliberately removes — the content-area tool activity
+# block (PATCH-012) and the footer tool count (PATCH-011). Every case here asserts
+# one of those two, so the module is skipped instead of rewritten; the patched
+# behaviour is covered by `hfc-patch-behavior-probe.py` and the footer replay.
+pytestmark = pytest.mark.skip(
+    reason="PATCH-012 hides the content tool block and PATCH-011 the footer tool count",
+)
+
 from hermes_feishu_card.events import SidecarEvent
 from hermes_feishu_card.render import render_card
 from hermes_feishu_card.session import CardSession

@@ -102,7 +102,9 @@ def test_expanded_completed_history_keeps_successful_tools_without_default_body_
     assert "读取项目说明" in json.dumps(history, ensure_ascii=False)
     assert "检查项目测试" in json.dumps(history, ensure_ascii=False)
     summaries = [item for item in elements if item.get("element_id", "").startswith("tool_activity_")]
-    assert bool(summaries) is (legacy_hide is False)
+    # LOCAL PATCH (PATCH-012): the content tool block never renders, so no summaries appear
+    # regardless of the legacy hide flag.
+    assert summaries == []
 
 
 def test_preview_cli_is_offline_read_only_and_does_not_export_private_values(tmp_path, capsys, monkeypatch):
