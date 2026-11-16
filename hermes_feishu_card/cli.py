@@ -2074,7 +2074,28 @@ def _ensure_hermes_runtime_package(
         print("runtime package: skipped (Hermes venv Python not found)")
         return
     from .install import pm_dependency
-    if pm_dependency.available(detection.root):
+    # LOCAL PATCH (PATCH-041): a shipped pm/ package is not proof that PM owns
+    # this install. This deployment runs an external-stamp layout: the checkout's
+    # venv is built and owned outside PM and no dependency facts are committed.
+    # Requiring PM admission there registered a member, let PM commit a fresh
+    # managed generation, and then failed because that generation does not carry
+    # this wheel -- while committing facts.json would hand the gateway runtime to
+    # PM, which this host forbids (a PM venv lacks lark_oapi/aiohttp/HFC).
+    # Ask the checkout's own committed selection instead: PM-managed installs
+    # answer non-None, this one answers None and keeps the ordinary runtime venv
+    # path. Fail-closed stays: an unreadable PM selection still raises.
+    pm_owned = (
+        _pm_managed_runtime_python(
+            detection.root,
+            **(
+                {"hermes_home": hermes_home}
+                if hermes_home is not None
+                else {}
+            ),
+        )
+        is not None
+    )
+    if pm_dependency.available(detection.root) and pm_owned:
         registration = pm_dependency.ensure(detection.root, runtime_python, home=hermes_home,
                                             spec=_runtime_install_spec(), version=PACKAGE_VERSION)
         managed_here = registrations is None
