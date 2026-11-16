@@ -178,6 +178,28 @@ EXPECTED_RENDERED_HASHES_0231 = {
 }
 TOPOLOGY_HASHES = (SOURCE_HASHES, SOURCE_HASHES_0227, SOURCE_HASHES_0230,
                    SOURCE_HASHES_0231)
+# LOCAL PATCH (PATCH-042): this deployment's Hermes branch carries PATCH-007 --
+# nine lines appended to TurnRunner's provider-usage assembly in
+# gateway/run_turn_runner.py, OUTSIDE every HFC-owned marker (an install keeps
+# them, and remove_patch cannot strip them). The v0.23.1 closure above pins that
+# one file byte-for-byte in both its clean and its rendered form, so the whole
+# topology check failed closed and admission completion was unavailable even
+# though every other file and the loaded function shapes were exact.
+#
+# Accept exactly one documented local variant and nothing else: both cohorts
+# still name all 31 files, so a mixed tree, an unknown upstream build, an extra
+# local edit, or a dropped PATCH-007 block still fails closed. Digests are the
+# measured bytes of the v0.23.1 tree + PATCH-007 (clean) and of the HFC 5.0.25
+# render of those bytes (installed); tests/unit/test_local_patch_042_patch007_
+# cohort.py re-derives them from the tag plus the documented nine lines.
+LOCAL_SOURCE_HASHES_0231 = {
+    **SOURCE_HASHES_0231,
+    "gateway.run_turn_runner": "cafacb262b0912370e1e13d1cee55aee6453c6917cfcab3e0ed8eac9bce2ff10",
+}
+LOCAL_EXPECTED_RENDERED_HASHES_0231 = {
+    **EXPECTED_RENDERED_HASHES_0231,
+    "gateway/run_turn_runner.py": "e5ef01820ae80ba050ed84b48b12c7200429095b58f1c4ed47a71ebde2b93d65",
+}
 _FUNCTIONS = {
     "gateway.platforms.base": ("_split_post_delivery_entry",
                                "BasePlatformAdapter.send_typing", "BasePlatformAdapter.on_processing_start"),
@@ -463,8 +485,16 @@ def source_bytes_0230(
 def source_bytes_0231(
     root: Path,
 ) -> tuple[dict[str, bytes], dict[str, bytes]] | None:
-    return _read_023_set_sources(
+    pair = _read_023_set_sources(
         root, SOURCE_HASHES_0231, (EXPECTED_RENDERED_HASHES_0231,),
+    )
+    if pair is not None:
+        return pair
+    # LOCAL PATCH (PATCH-042): the one documented local variant (PATCH-007 in
+    # gateway/run_turn_runner.py). Same whole-file contract; anything else fails.
+    return _read_023_set_sources(
+        root, LOCAL_SOURCE_HASHES_0231,
+        (LOCAL_EXPECTED_RENDERED_HASHES_0231,),
     )
 
 
