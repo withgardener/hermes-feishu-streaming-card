@@ -2,7 +2,7 @@
 """Hard gate for the local-patch suites this deployment depends on.
 
 Why this exists: the PATCH-042 cohort tests and the PATCH-043 PM-selection
-tests need a Hermes v0.23.1 checkout. When it was only read from an env var,
+tests need a Hermes v0.23.4 checkout. When it was only read from an env var,
 `pytest tests/unit` silently skipped both gates, so a drifted hash or a broken
 PM gate could reach staging unproven. This runner pins the checkout, points the
 sidecar client at a dead loopback port, gives the suite a private HOME, and
@@ -12,8 +12,13 @@ Exit codes: 0 = every selected test passed and none skipped; 1 = test
 verdict failure; 2 = usage/environment problem (never silently skipped).
 
 Usage:
-  tools/local_patch_gate.py --hermes-root ~/.hermes/upgrade-stage/worktree-v0231 \
-      --fixed-tag-root ~/.hermes/upgrade-stage/upstream-v0200 [--scope full]
+  tools/local_patch_gate.py --hermes-root <candidate-checkout> \
+      --fixed-tag-root <fixed-tag-src> [--scope full]
+
+Both roots are REQUIRED: neither has a discovered default, so a moved stage can
+never make this gate verify a different tree. `--hermes-root` must not be the
+live production checkout (`~/.hermes/hermes-agent`); pass
+`--allow-production-root` only when production itself is the subject.
 
 `--fixed-tag-root` must be a checkout whose HEAD is the HFC fixed-tag source the
 approval/clarify fixtures assert (3c27eb6234bf91b8ceee9e9071591b31e9b148cb).
@@ -41,6 +46,7 @@ _PLATFORM_SKIP = re.compile(r"windows|macos|darwin|posix|platform|requires .*os"
 CORE = (
     "tests/unit/test_local_patch_isolation.py",
     "tests/unit/test_local_patch_042_patch007_cohort.py",
+    "tests/unit/test_local_patch_044_planned_enable.py",
     "tests/unit/test_runtime_python.py",
     "tests/unit/test_approval_tool_status.py",
     "tests/unit/test_clarify_timeout_status.py",
@@ -72,25 +78,31 @@ def _die(message: str) -> "NoReturn":
     raise SystemExit(2)
 
 
-def _checkout(path: str | None, label: str) -> Path:
+def _checkout(path: str | None, label: str, *, allow_production: bool = False) -> Path:
     if not path:
         _die(f"{label} is required (--{label.replace('_', '-')})")
     root = Path(path).expanduser().resolve()
     if label == "hermes_root":
+        if not allow_production and root == (Path.home() / ".hermes" / "hermes-agent").resolve():
+            _die(
+                f"{root} is the live production checkout; point --hermes-root at "
+                "the candidate to verify (pass --allow-production-root when "
+                "production itself is the subject)"
+            )
         missing = [name for name in (
             "gateway/run_turn_runner.py",
             "gateway/run_turn_runner.py.hermes_feishu_card.bak",
             "pm/environments.py",
         ) if not (root / name).is_file()]
         if missing:
-            _die(f"{root} is not a patched v0.23.1 checkout (missing {missing})")
+            _die(f"{root} is not a patched v0.23.4 checkout (missing {missing})")
         try:
             subprocess.run(
-                ["git", "-C", str(root), "cat-file", "-e", "v0.23.1^{commit}"],
+                ["git", "-C", str(root), "cat-file", "-e", "v0.23.4^{commit}"],
                 capture_output=True, check=True,
             )
         except (OSError, subprocess.SubprocessError):
-            _die(f"{root} has no v0.23.1 tag object")
+            _die(f"{root} has no v0.23.4 tag object")
     else:
         try:
             head = subprocess.run(
@@ -134,10 +146,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fixed-tag-root", default=os.environ.get("HFC_FIXED_TAG_SOURCE_ROOT"))
     parser.add_argument("--python", default=sys.executable)
     parser.add_argument("--scope", choices=("core", "full"), default="core")
+    parser.add_argument("--allow-production-root", action="store_true",
+                        help="permit --hermes-root to be the live production checkout")
     parser.add_argument("--keep-scratch", action="store_true")
     args = parser.parse_args(argv)
 
-    hermes_root = _checkout(args.hermes_root, "hermes_root")
+    hermes_root = _checkout(
+        args.hermes_root, "hermes_root", allow_production=args.allow_production_root
+    )
     fixed_root = _checkout(args.fixed_tag_root, "fixed_tag_root")
     python = Path(args.python).expanduser()
     if not python.is_file():

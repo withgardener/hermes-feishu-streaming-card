@@ -354,6 +354,56 @@ def prepare_plugin_config(binding: HermesRuntimeBinding) -> PluginConfigPreimage
     )
 
 
+def _pm_selection_state(binding: HermesRuntimeBinding) -> bool | None:
+    """Whether the checkout's OWN committed PM selection owns this runtime.
+
+    True  -- PM records a dependency generation, so PM owns the runtime.
+    False -- the checkout ships PM but records no generation: the external-stamp
+             layout PATCH-043 describes, which keeps the ordinary in-tree venv.
+    None  -- a pre-PM checkout, where nothing can be provisioned.
+
+    A damaged record raises ``PMRuntimeRefused``: it must never read as
+    "no selection", because that would let this branch provision over a PM
+    install it cannot verify.
+    """
+    if not (binding.checkout_root / "pm" / "environments.py").is_file():
+        return None
+    return (
+        pm_managed_runtime_python(
+            binding.checkout_root, hermes_home=binding.hermes_home
+        )
+        is not None
+    )
+
+
+def _publish_planned_enable(
+    binding: HermesRuntimeBinding,
+    plan: ConfigBytesPlan,
+    preimage: PluginConfigPreimage,
+) -> None:
+    """Write the official writer's planned postimage without its PM side effects.
+
+    LOCAL PATCH (PATCH-044): the postimage is the byte product of the pinned
+    official writer executed in a private copy (see install/plugin_config_bytes),
+    already checked against ``desired`` and re-verified against the checkout's
+    writer sources. Publishing it here keeps every guarantee the real call's
+    read-back enforces -- exact bytes, atomic replace, bound parent identity --
+    and drops only the child that would hand this external-stamp install's
+    runtime to PM.
+    """
+    from . import posix_transaction as io
+
+    parent = io.read_directory_identity(
+        binding.config_path.parent, PluginConfigRefused, "Hermes config directory changed"
+    )
+    _restore_exact_config(
+        binding,
+        plan.postimage,
+        expected_sha256=preimage.pre_sha256,
+        expected_parent=parent,
+    )
+
+
 def enable_plugin(
     binding: HermesRuntimeBinding,
     preimage: PluginConfigPreimage,
@@ -409,12 +459,42 @@ def enable_plugin(
         raise PluginConfigRefused(
             f"{OFFICIAL_ENABLE_VISIBILITY_PROBE_FAILED} ({visibility_note})"
         )
+    # LOCAL PATCH (PATCH-044): decide the writer from the checkout's own
+    # committed PM selection, never from `pm/` merely shipping.
+    #
+    # Upstream v0.23.1 `plugins enable` publishes through PM
+    # (`hermes_cli.plugins_admission` -> `pm.client.sync_venv`) even when no
+    # generation is recorded. On this deployment's external-stamp layout a fresh
+    # home records none, so that child CREATED one (`uv sync --all-packages`,
+    # then `installs/<key>/facts.json`): the runtime binding moved from the
+    # in-tree venv to a PM generation, every later install refused
+    # `legacy_observer_runtime_binding_changed`, and the Gateway would boot onto
+    # a PM venv without lark_oapi/aiohttp/HFC.
+    #
+    # A recorded selection is a real PM install, so PM keeps owning admission
+    # there; an already-enabled config makes the child a no-op and stays
+    # byte-for-byte the same install. Only "ships PM, records none" publishes
+    # the planned official bytes itself.
     try:
-        return_code = _run_official_enable(binding)
-    except Exception as exc:
-        _verify_config_plan_source(plan)
-        _rollback_verified_enable(binding, before_bytes, plan.postimage)
-        raise PluginConfigRefused(_official_enable_failure_message()) from exc
+        publish_planned = (
+            not enabled_before and _pm_selection_state(binding) is False
+        )
+    except PMRuntimeRefused as exc:
+        raise PluginConfigRefused(str(exc)) from exc
+    if not publish_planned:
+        try:
+            return_code = _run_official_enable(binding)
+        except Exception as exc:
+            _verify_config_plan_source(plan)
+            _rollback_verified_enable(binding, before_bytes, plan.postimage)
+            raise PluginConfigRefused(_official_enable_failure_message()) from exc
+    else:
+        try:
+            _publish_planned_enable(binding, plan, preimage)
+        except Exception:
+            _rollback_verified_enable(binding, before_bytes, plan.postimage)
+            raise
+        return_code = 0
     _verify_config_plan_source(plan)
     after_identity, after_bytes, _mode = io.read_file_state(binding.config_path, parent_fd=None,
         missing_allowed=False, refused=PluginConfigRefused, non_regular_refusal="Hermes config is unsafe",
