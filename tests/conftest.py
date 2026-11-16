@@ -7,13 +7,20 @@ PATCH-011 (no tool count in the footer), PATCH-012 (no content-area tool
 activity row), PATCH-013/015 (bare interaction titles), PATCH-024 (restart and
 heartbeat notices as plain text) and PATCH-040a (one thinking line in the body).
 
-Evidence, per id: 95 of the 96 fail identically on the previous production
+Evidence, per id: 103 of the 104 fail identically on the previous production
 patch branch (HFC 5.0.13 + local patches, commit 2791cc8) AND pass on the
 pristine v5.0.25 tag tree, so the divergence is the local layout, not this
 upgrade. The one exception is test_tool_activity_mode's summary-mode case, a
 test that first shipped in 5.0.25; it asserts the same content row PATCH-012
 suppresses, and this deployment runs the default `card.tool_activity: full`
 mode that the row belongs to (production HFC config has no tool_activity key).
+
+The eight `[*-foreign-*]` / `[*-invalid-*]` adapters were added when the suite
+was finally isolated from the live sidecar: they only "passed" before because
+the card egress reached 127.0.0.1:8765, and with no reachable sidecar the
+patched tree emits its "delivery unconfirmed" notice. The same assertion fails
+with the same text on the accepted 5.0.13 tree, so it is the accepted local
+behaviour, not a 5.0.25 regression.
 
 The list is exact node ids -- never a file-, module- or prefix-wide skip -- so
 an upstream rename simply stops matching and the test runs again.
@@ -146,6 +153,14 @@ LAYOUT_DIVERGENCE: dict[str, str] = {
     'tests/unit/test_localized_transient_notices.py::test_actual_adapter_egress_preserves_plain_text_and_result[False-valid-\\u23f3 \\u6b63\\u5728\\u538b\\u7f29\\u4e0a\\u4e0b\\u6587]': 'PATCH-024 sends restart/heartbeat notices as plain text instead of cards',
     'tests/unit/test_localized_transient_notices.py::test_actual_adapter_egress_preserves_plain_text_and_result[True-valid-\\u23f3 Compressing context]': 'PATCH-024 sends restart/heartbeat notices as plain text instead of cards',
     'tests/unit/test_localized_transient_notices.py::test_actual_adapter_egress_preserves_plain_text_and_result[True-valid-\\u23f3 \\u6b63\\u5728\\u538b\\u7f29\\u4e0a\\u4e0b\\u6587]': 'PATCH-024 sends restart/heartbeat notices as plain text instead of cards',
+    "tests/unit/test_localized_transient_notices.py::test_actual_adapter_egress_preserves_plain_text_and_result[False-foreign-\\u23f3 Compressing context]": "The PATCH-024 egress attempts a card for a foreign/invalid delivery context, so with no reachable sidecar the stock text-only expectation cannot hold; identical failure text on the accepted 5.0.13 patch tree, previously masked while suites talked to the live sidecar",
+    "tests/unit/test_localized_transient_notices.py::test_actual_adapter_egress_preserves_plain_text_and_result[False-foreign-\\u23f3 \\u6b63\\u5728\\u538b\\u7f29\\u4e0a\\u4e0b\\u6587]": "The PATCH-024 egress attempts a card for a foreign/invalid delivery context, so with no reachable sidecar the stock text-only expectation cannot hold; identical failure text on the accepted 5.0.13 patch tree, previously masked while suites talked to the live sidecar",
+    "tests/unit/test_localized_transient_notices.py::test_actual_adapter_egress_preserves_plain_text_and_result[False-invalid-\\u23f3 Compressing context]": "The PATCH-024 egress attempts a card for a foreign/invalid delivery context, so with no reachable sidecar the stock text-only expectation cannot hold; identical failure text on the accepted 5.0.13 patch tree, previously masked while suites talked to the live sidecar",
+    "tests/unit/test_localized_transient_notices.py::test_actual_adapter_egress_preserves_plain_text_and_result[False-invalid-\\u23f3 \\u6b63\\u5728\\u538b\\u7f29\\u4e0a\\u4e0b\\u6587]": "The PATCH-024 egress attempts a card for a foreign/invalid delivery context, so with no reachable sidecar the stock text-only expectation cannot hold; identical failure text on the accepted 5.0.13 patch tree, previously masked while suites talked to the live sidecar",
+    "tests/unit/test_localized_transient_notices.py::test_actual_adapter_egress_preserves_plain_text_and_result[True-foreign-\\u23f3 Compressing context]": "The PATCH-024 egress attempts a card for a foreign/invalid delivery context, so with no reachable sidecar the stock text-only expectation cannot hold; identical failure text on the accepted 5.0.13 patch tree, previously masked while suites talked to the live sidecar",
+    "tests/unit/test_localized_transient_notices.py::test_actual_adapter_egress_preserves_plain_text_and_result[True-foreign-\\u23f3 \\u6b63\\u5728\\u538b\\u7f29\\u4e0a\\u4e0b\\u6587]": "The PATCH-024 egress attempts a card for a foreign/invalid delivery context, so with no reachable sidecar the stock text-only expectation cannot hold; identical failure text on the accepted 5.0.13 patch tree, previously masked while suites talked to the live sidecar",
+    "tests/unit/test_localized_transient_notices.py::test_actual_adapter_egress_preserves_plain_text_and_result[True-invalid-\\u23f3 Compressing context]": "The PATCH-024 egress attempts a card for a foreign/invalid delivery context, so with no reachable sidecar the stock text-only expectation cannot hold; identical failure text on the accepted 5.0.13 patch tree, previously masked while suites talked to the live sidecar",
+    "tests/unit/test_localized_transient_notices.py::test_actual_adapter_egress_preserves_plain_text_and_result[True-invalid-\\u23f3 \\u6b63\\u5728\\u538b\\u7f29\\u4e0a\\u4e0b\\u6587]": "The PATCH-024 egress attempts a card for a foreign/invalid delivery context, so with no reachable sidecar the stock text-only expectation cannot hold; identical failure text on the accepted 5.0.13 patch tree, previously masked while suites talked to the live sidecar",
     # PATCH-024 sends restart/heartbeat notices as plain text instead of cards
     'tests/unit/test_notice_lifecycle.py::test_ordinary_adapter_answer_equal_to_template_is_not_disposable': 'PATCH-024 sends restart/heartbeat notices as plain text instead of cards',
     # PATCH-024 sends restart/heartbeat notices as plain text instead of cards
