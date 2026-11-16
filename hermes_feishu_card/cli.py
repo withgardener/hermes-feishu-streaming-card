@@ -2074,7 +2074,9 @@ def _ensure_hermes_runtime_package(
     # PM, which this host forbids (a PM venv lacks lark_oapi/aiohttp/HFC).
     # Ask the checkout's own committed selection instead: PM-managed installs
     # answer non-None, this one answers None and keeps the ordinary runtime venv
-    # path. Fail-closed stays: an unreadable PM selection still raises.
+    # path. Fail-closed stays: an unreadable PM selection still raises, and so
+    # does a recorded venv row that resolves to no usable environment (see
+    # install/runtime_python.py), because neither may fall back to this venv.
     pm_owned = (
         _pm_managed_runtime_python(
             detection.root,

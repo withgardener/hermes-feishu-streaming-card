@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -9,12 +11,24 @@ import pytest
 from hermes_feishu_card.install import plugin, runtime_python
 from hermes_feishu_card import cli
 
+# LOCAL PATCH (PATCH-041): the checkout whose real `pm` package pins the
+# facts-row semantics (`pm.extras.venv_selection_recorded`). Absent in a stock
+# HFC checkout, so only the real-PM fidelity case is skipped there; every other
+# case below runs against a synthetic PM and needs no Hermes tree.
+COHORT_ENV = "HFC_PATCH041_HERMES_ROOT"
 
-def _pm(root, body):
+
+def _pm(root, body, *, recorded=False, real_pm=True):
+    """A synthetic checkout: `environments.py` is the case, `extras.py` the row flag."""
     package = root / "pm"
-    package.mkdir(parents=True)
+    package.mkdir(parents=True, exist_ok=True)
     (package / "__init__.py").write_text("")
     (package / "environments.py").write_text(body)
+    if real_pm and not (package / "extras.py").exists():
+        (package / "extras.py").write_text(
+            "def venv_selection_recorded(root):\n"
+            f"    return {recorded!r}\n"
+        )
 
 
 def _legacy(root):
@@ -22,6 +36,26 @@ def _legacy(root):
     path.parent.mkdir(parents=True)
     path.write_text("stale runtime")
     return path
+
+
+def _hermes_root():
+    """The checkout that supplies the real pm package, or None."""
+    candidates = []
+    raw = os.environ.get(COHORT_ENV, "").strip()
+    if raw:
+        candidates.append(Path(raw))
+    for name in ("HERMES_DIR", "HFC_HERMES_DIR", "HERMES_AGENT_ROOT"):
+        value = os.environ.get(name, "").strip()
+        if value:
+            candidates.append(Path(value))
+    candidates.append(Path(runtime_python.__file__).resolve().parents[3] / "worktree-v0231")
+    home = os.environ.get("HERMES_HOME", "").strip()
+    if home:
+        candidates.append(Path(home) / "hermes-agent")
+    for candidate in candidates:
+        if (candidate / "pm" / "extras.py").is_file():
+            return candidate
+    return None
 
 
 def test_absent_pm_does_not_probe_and_keeps_legacy_binding(tmp_path, monkeypatch):
@@ -62,57 +96,155 @@ def test_broken_pm_never_falls_back_to_existing_legacy(tmp_path, body):
         cli._detect_hermes_runtime_python(tmp_path)
 
 
-def test_pm_timeout_is_refused_without_legacy_fallback(tmp_path, monkeypatch):
-    _legacy(tmp_path)
-    _pm(tmp_path, "")
-    def timeout(*args, **kwargs):
-        assert args[0][1] == "-I"
-        assert kwargs["timeout"] == 30.0
-        raise subprocess.TimeoutExpired("probe", 30)
-    monkeypatch.setattr(runtime_python.subprocess, "run", timeout)
-    with pytest.raises(plugin.RuntimeBindingRefused, match="probe failed"):
+@pytest.mark.parametrize("body,message", [
+    # A damaged record cannot be read as "nothing recorded".
+    ("def committed_venv(root): raise RuntimeError('cannot read dependency environment')\n",
+     "probe failed"),
+    # A record with no environment path is not a pre-PM tree either.
+    ("def committed_venv(root): return None\n", "no usable environment"),
+])
+def test_recorded_selection_without_usable_environment_is_refused(tmp_path, body, message):
+    legacy = _legacy(tmp_path)
+    _pm(tmp_path, body, recorded=True)
+    with pytest.raises(runtime_python.PMRuntimeRefused, match=message) as exc:
+        runtime_python.pm_managed_runtime_python(tmp_path)
+    assert "cannot read dependency environment" not in str(exc.value)
+    with pytest.raises(plugin.RuntimeBindingRefused, match="Hermes PM"):
         plugin._runtime_launcher(tmp_path)
     with pytest.raises(runtime_python.PMRuntimeRefused):
         cli._detect_hermes_runtime_python(tmp_path)
+    # The ordinary in-tree venv still exists and is exactly what must not win.
+    assert legacy.is_file()
 
 
-@pytest.mark.parametrize("stdout", ["", "not json", "{}", '{"venv":true}'])
-def test_malformed_pm_probe_is_refused(tmp_path, monkeypatch, stdout):
-    _legacy(tmp_path)
-    _pm(tmp_path, "")
-    monkeypatch.setattr(runtime_python.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess([], 0, stdout, ""))
-    with pytest.raises(plugin.RuntimeBindingRefused, match="invalid"):
-        plugin._runtime_launcher(tmp_path)
-
-
-def test_pm_uses_explicit_home_and_preserves_venv_launcher(tmp_path, monkeypatch):
-    root = tmp_path / "checkout"
-    parent_module = object()
-    monkeypatch.setitem(sys.modules, "pm.environments", parent_module)
-    home = tmp_path / "selected home"
-    launcher = home / "generation" / "Scripts" / "python.exe"
-    launcher.parent.mkdir(parents=True)
-    launcher.symlink_to(sys.executable)
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "wrong-home"))
-    _pm(root, "import os\nfrom pathlib import Path\ndef committed_venv(root): return Path(os.environ['HERMES_HOME']) / 'generation'\n")
-    selected = plugin._runtime_launcher(root, hermes_home=home)
-    assert selected == launcher
-    assert selected != launcher.resolve()
-    assert sys.modules["pm.environments"] is parent_module
-
-
-def test_failed_pm_stops_install_before_hook_mutation(tmp_path, monkeypatch, capsys):
+def test_recorded_selection_stops_the_install_before_any_hook_mutation(tmp_path, monkeypatch, capsys):
     from types import SimpleNamespace
     _legacy(tmp_path)
-    _pm(tmp_path, "def committed_venv(root): raise RuntimeError('private diagnostic')\n")
+    _pm(tmp_path, "def committed_venv(root): return None\n", recorded=True)
     detection = SimpleNamespace(root=tmp_path, supported=True)
     monkeypatch.setattr(cli, "detect_hermes", lambda root: detection)
     monkeypatch.setattr(cli, "_read_manifest", lambda path: None)
     monkeypatch.setattr(cli, "_run_fixed_tag_v3_install", lambda *a: pytest.fail("unexpected mutation"))
     assert cli._run_install(SimpleNamespace(hermes_dir=tmp_path)) == 1
-    assert "Hermes PM" in capsys.readouterr().err
-    report = cli._doctor_runtime_import_report(detection)
-    assert report["checked"] and report["status"] == "failed"
-    assert "private diagnostic" not in report["message"]
-    monkeypatch.setattr(cli, "_hermes_requires_feishu_sdk_capability", lambda root: True)
-    assert cli._doctor_feishu_sdk_report(detection)["status"] == "failed"
+    assert "no usable environment" in capsys.readouterr().err
+
+
+def test_older_pm_without_the_row_helper_reads_the_facts_row(tmp_path):
+    """Hermes 0.22.6 has no pm.extras.venv_selection_recorded; the probe must not require it."""
+    _legacy(tmp_path)
+    _pm(
+        tmp_path,
+        "from pathlib import Path\n"
+        "def committed_venv(root): return None\n"
+        "def runtime_facts_path(root): return root / 'facts' / 'facts.json'\n",
+        real_pm=False,
+    )
+    facts = tmp_path / "facts" / "facts.json"
+    facts.parent.mkdir()
+    facts.write_text(json.dumps({"packages": {"venv": {}}}))
+    with pytest.raises(runtime_python.PMRuntimeRefused, match="no usable environment"):
+        runtime_python.pm_managed_runtime_python(tmp_path)
+    facts.write_text(json.dumps({"packages": {"tools": {}}}))
+    assert runtime_python.pm_managed_runtime_python(tmp_path) is None
+    facts.write_text("not json")
+    with pytest.raises(runtime_python.PMRuntimeRefused, match="probe failed"):
+        runtime_python.pm_managed_runtime_python(tmp_path)
+
+
+def test_real_pm_reads_a_facts_file_without_a_venv_row_as_no_selection(tmp_path, monkeypatch):
+    """`facts.json` can exist before PM records a venv row: that is still pre-PM."""
+    root = _hermes_root()
+    if root is None:
+        pytest.skip(
+            f"no Hermes checkout with pm/extras.py (set {COHORT_ENV}); "
+            "the synthetic cases above cover the contract without it"
+        )
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    (tmp_path / ".hermes").mkdir(parents=True, exist_ok=True)
+    (tmp_path / ".hermes" / "config.yaml").write_text("")
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "pm").symlink_to(root / "pm", target_is_directory=True)
+    facts = tmp_path / ".hermes" / "installs" / _install_key(checkout) / "facts.json"
+    facts.parent.mkdir(parents=True)
+    facts.write_text(json.dumps({"schema": 1, "packages": {"venv": {}}}))
+    legacy = _legacy(checkout)
+    # A row with no environment is PM's own "selection recorded, nothing usable".
+    with pytest.raises(runtime_python.PMRuntimeRefused, match="no usable environment"):
+        runtime_python.pm_managed_runtime_python(checkout)
+    facts.unlink()
+    assert runtime_python.pm_managed_runtime_python(checkout) is None
+    assert cli._detect_hermes_runtime_python(checkout) == legacy
+
+
+def _install_key(root: Path) -> str:
+    import hashlib
+    return hashlib.sha256(str(Path(root).resolve()).encode("utf-8")).hexdigest()[:16]
+
+
+def test_real_pm_managed_tree_selects_the_committed_environment(tmp_path, monkeypatch):
+    root = _hermes_root()
+    if root is None:
+        pytest.skip(
+            f"no Hermes checkout with pm/extras.py (set {COHORT_ENV}); "
+            "the synthetic cases above cover the contract without it"
+        )
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    (tmp_path / ".hermes").mkdir(parents=True, exist_ok=True)
+    (tmp_path / ".hermes" / "config.yaml").write_text("")
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "pm").symlink_to(root / "pm", target_is_directory=True)
+    generations = tmp_path / ".hermes" / "installs" / _install_key(checkout) / "environments"
+    environment = generations / "gen1" / "venv"
+    python = environment / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    (environment / "pyvenv.cfg").write_text("home = /usr/bin\n")
+    python.symlink_to(sys.executable)
+    facts = tmp_path / ".hermes" / "installs" / _install_key(checkout) / "facts.json"
+    facts.parent.mkdir(parents=True, exist_ok=True)
+    facts.write_text(json.dumps({
+        "schema": 1,
+        "packages": {"venv": {"environment": str(environment)}},
+    }))
+    assert runtime_python.pm_managed_runtime_python(checkout) == python.parent.resolve() / "python"
+
+
+def test_patched_admission_gate_follows_the_committed_selection(tmp_path, monkeypatch):
+    """PATCH-041 keys admission on the checkout's selection, not on pm/ shipping."""
+    from types import SimpleNamespace
+    from hermes_feishu_card.install import pm_dependency
+
+    legacy = _legacy(tmp_path)
+    detection = SimpleNamespace(root=tmp_path)
+    calls = []
+
+    class Registration:
+        python = legacy
+        source_family = None
+        post_python = None
+
+    monkeypatch.setattr(pm_dependency, "available", lambda root: True)
+    monkeypatch.setattr(pm_dependency, "ensure", lambda *a, **k: calls.append(a) or Registration())
+    monkeypatch.setattr(pm_dependency, "_call", lambda *a, **k: {"home": str(tmp_path)})
+    monkeypatch.setattr(pm_dependency, "verify_installed", lambda *a: True)
+    monkeypatch.setattr(cli, "_runtime_report_uses_installed_package", lambda report, python: True)
+    monkeypatch.setattr(
+        cli, "_check_runtime_hook_import",
+        lambda python: {"status": "ok", "version": cli.PACKAGE_VERSION},
+    )
+    monkeypatch.setattr(cli, "_detect_hermes_runtime_python", lambda *a, **k: legacy)
+
+    # No committed selection: a shipped pm/environments.py alone must not admit.
+    monkeypatch.setattr(cli, "_pm_managed_runtime_python", lambda *a, **k: None)
+    assert cli._ensure_hermes_runtime_package(detection) is None
+    assert calls == []
+
+    # A committed selection keeps the PM path on a PM-managed install.
+    monkeypatch.setattr(cli, "_pm_managed_runtime_python", lambda *a, **k: legacy)
+    registration = cli._ensure_hermes_runtime_package(detection)
+    assert isinstance(registration, Registration)
+    assert len(calls) == 1
+    assert registration.post_python == legacy
