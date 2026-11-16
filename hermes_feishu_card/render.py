@@ -46,6 +46,7 @@ DEFAULT_FOOTER_FIELDS = (
     "model",
     "input_tokens",
     "output_tokens",
+    "cache_rate",
     "context",
 )
 MAIN_CONTENT_CHUNK_CHARS = 2400
@@ -403,12 +404,10 @@ def _render_card_unchecked(
         and pending_interaction.status == "pending"
         and pending_interaction.kind in {"approval", "clarify"}
     ):
-        prefix = (
-            "待审批："
-            if pending_interaction.kind == "approval"
-            else "待选择："
-        )
-        header_title = f"{prefix}{header_title}"
+        # LOCAL PATCH (PATCH-013): _header_title_with_state() above already
+        # returns the bare "待审批"/"待选择" word for a pending interaction;
+        # do not re-prefix it here (that used to produce "待选择：待选择：<prompt>").
+        pass
     main_role = "notice" if session.delivery_kind == "notice" else "body"
     elements = []
     if pending_approval:
@@ -434,8 +433,19 @@ def _render_card_unchecked(
                 used_roles=used_text_size_roles,
             ),
         )
-    # Keep live progress and pending interaction layouts unchanged. Only the
-    # content tool area is optional; timeline evidence and counts stay intact.
+    # LOCAL PATCH (PATCH-012): user asked to hide the always-visible tool
+    # activity row directly under the answer text (duplicate of the full row
+    # already shown inside the collapsible 思考过程 panel). Keep the panel
+    # itself; only suppress this content-area summary — unconditionally, for
+    # every session status. Upstream v4.6.2 added an opt-in
+    # `hide_completed_tool_activity` flag (default False, completed/failed
+    # only) via #331, and v4.6.4 added a second opt-in
+    # `hide_successful_tool_activity` flag (completed-only); our local patch
+    # already hides this row in ALL states, which is a strict superset of
+    # both upstream flags, so upstream's new conditionals are folded in but
+    # effectively always short-circuited by the unconditional empty list
+    # below. Original upstream call preserved as a comment for easy
+    # restoration.
     hide_terminal_tools = (
         hide_completed_tool_activity and session.status in {"completed", "failed"}
     ) or (hide_successful_tool_activity and session.status == "completed")
@@ -463,22 +473,27 @@ def _render_card_unchecked(
                 else ""
             ),
         )
-    tool_activity_elements = (
-        []
-        if pending_approval
-        else _render_tool_activity_elements(
-            session,
-            text_sizes=text_sizes,
-            used_text_size_roles=used_text_size_roles,
-            display_status=display_status,
-            max_chars=max_tool_result_chars,
-            hide_successful=hide_terminal_tools,
-            tool_activity=tool_activity,
-            task_layout=presentation == "task",
-            details_in_timeline=rendered_tool_ids,
-            observation_only=presentation == "task" and bool(task_presentation(session).observation),
-        )
-    )
+    # LOCAL PATCH (PATCH-012): content-area tool activity row suppressed in every
+    # state (see the comment above `hide_terminal_tools`). v5.0.25 routes live cards
+    # through `card.tool_activity` and the call now consumes `rendered_tool_ids`;
+    # original upstream call preserved as a comment for easy restoration.
+    tool_activity_elements: list[Dict[str, Any]] = []
+    # tool_activity_elements = (
+    #     []
+    #     if pending_approval
+    #     else _render_tool_activity_elements(
+    #         session,
+    #         text_sizes=text_sizes,
+    #         used_text_size_roles=used_text_size_roles,
+    #         display_status=display_status,
+    #         max_chars=max_tool_result_chars,
+    #         hide_successful=hide_terminal_tools,
+    #         tool_activity=tool_activity,
+    #         task_layout=presentation == "task",
+    #         details_in_timeline=rendered_tool_ids,
+    #         observation_only=presentation == "task" and bool(task_presentation(session).observation),
+    #     )
+    # )
     elements.extend(tool_activity_elements)
     elements.extend(timeline_elements)
     elements.extend(
@@ -604,8 +619,18 @@ def _render_card_unchecked(
             approval_rule_hints=approval_rule_hints,
         )
     if presentation == "task":
+        # LOCAL PATCH (PATCH-040a): a running tool owns this slot (header_action), and the runtime
+        # phase line stays second. Only when BOTH are empty — i.e. the turn is thinking with no tool
+        # running, no answer and no phase text — does the newest reasoning step fill it, so the body
+        # shows one moving line instead of nothing. `_thinking_body_step_text` yields "" whenever
+        # the body has real content of its own, so this can never displace a tool action or answer.
+        task_action = header_action or runtime_summary
+        if not task_action:
+            task_action = _thinking_body_step_text(
+                session, stream_thinking_to_body=stream_thinking_to_body,
+            )
         card = apply_task_presentation(
-            card, session, title=configured_title, action=header_action or runtime_summary,
+            card, session, title=configured_title, action=task_action,
             has_primary_content=bool(session.answer_text or (stream_thinking_to_body and session.thinking_text)),
             legacy_fallback_card=legacy_fallback_card,
         )
@@ -663,8 +688,20 @@ def render_legacy_interaction_callback_card(
         interaction.status == "pending"
         and interaction.kind in {"approval", "clarify"}
     ):
-        prefix = "待审批：" if interaction.kind == "approval" else "待选择："
-        header_title = f"{prefix}{header_title}"
+        # LOCAL PATCH (PATCH-013): bare state word instead of prefix + full
+        # prompt text — the prompt is already shown in the card body, and the
+        # large-font header duplicating it was the exact complaint.
+        header_title = "待审批" if interaction.kind == "approval" else "待选择"
+    elif (
+        interaction.status == "completed"
+        and interaction.kind in {"approval", "clarify"}
+    ):
+        # LOCAL PATCH (PATCH-015): same simplification for the completed
+        # state — the full prompt is already shown in the card body (via
+        # _interaction_review_elements), and the large-font header repeating
+        # it a second time was the exact complaint. The body still carries
+        # the full question + "已选择：..." result line, unchanged.
+        header_title = "已审批" if interaction.kind == "approval" else "已选择"
     header = {
         "template": template,
         "title": {
@@ -756,8 +793,15 @@ def _render_legacy_callback_card(
 
     # Mobile clients truncate long headers without exposing their full text.
     # Keep the complete question in the body before options and controls.
+    # LOCAL PATCH (PATCH-013 follow-up, 2026-09-25): upstream only repeats the
+    # prompt in the body when it is > 40 chars, because the header already
+    # carried the full question. PATCH-013 reduced the header to the bare
+    # "待审批"/"待选择" word, so a short question was shown NOWHERE on the card.
+    # Always put the full question in the body (classic). v4.7.0's opt-in task
+    # presentation re-inserts a short question at the top of the card itself
+    # (presentation.py), so keep upstream's `> 40` rule there to preserve its order.
     prompt = normalize_stream_text(interaction.prompt).strip()
-    if len(prompt) > 40:
+    if prompt and (presentation != "task" or len(prompt) > 40):
         elements.append({"tag": "markdown", "content": prompt})
     description = mask_approval_scope(normalize_stream_text(interaction.description).strip())
     if description:
@@ -1192,6 +1236,121 @@ def _last_tool_action_text(session: CardSession) -> str:
     ) or _tool_action_phrase(latest)
 
 
+THINKING_STEP_MAX_CHARS = 80
+# Emphasis/fence ticks carry no meaning in a one-line indicator; drop them whole.
+_THINKING_STEP_INLINE_MARKUP = re.compile(r"[`*]+")
+# A block marker only counts at the START of a line ("# 标题", "> 引用", "- 列表",
+# "1. 步骤") and only when its own punctuation follows it.
+_THINKING_STEP_LEADING_MARKER = re.compile(r"^(?:#{1,6}\s*|[>|]+\s*|[-–—•]+\s*|\d{1,2}[.)、]\s*)")
+_THINKING_STEP_TRAILING_MARKER = re.compile(r"[\s#>~|`*]+$")
+# A line shorter than this after cleaning is a fragment ("```", "-", "好的"), not a step.
+_THINKING_STEP_MIN_LINE_CHARS = 8
+
+
+def _thinking_step_text(raw: str) -> str:
+    """Flatten one reasoning line into a plain, single-line indicator fragment."""
+    text = _THINKING_STEP_INLINE_MARKUP.sub("", raw)
+    text = " ".join(text.split())
+    previous = None
+    while previous != text:
+        previous = text
+        text = _THINKING_STEP_LEADING_MARKER.sub("", text)
+        text = _THINKING_STEP_TRAILING_MARKER.sub("", text)
+    return text.strip()
+
+
+def _thinking_step_line(session: CardSession, *, limit: int = THINKING_STEP_MAX_CHARS) -> str:
+    """LOCAL PATCH (PATCH-040a): the newest reasoning step, as ONE body-sized line.
+
+    Why this exists: with the ``task`` preset ``stream_thinking_to_body`` is off, so the body's only
+    legitimate source is ``answer_text``. Models that emit reasoning + tool calls and no answer
+    preface (Gemini/GPT/DeepSeek) therefore show an EMPTY body between tool calls — the user sees
+    only the folded 「实时思考」 panel. Claude reads better because its one-line prefaces are
+    archived into the timeline by the rotation rule. This helper gives the other models the same
+    card shape: exactly ONE line that always names the newest step and is REPLACED, never appended
+    to. PATCH-037 (rejected by the user) pasted every intermediate reasoning fragment into the body
+    and piled up; the invariant here is: at most one extra body line, at any moment.
+
+    Which line, exactly, and why: the newest non-empty PARAGRAPH (blocks are separated by blank
+    lines — ``append_block`` writes ``\\n\\n``; a delta stream keeps one growing paragraph) is the
+    current thought. Inside it the LAST non-empty line is taken, walking backwards past fragments
+    (a trailing ``` or "-" left by a half-streamed block) until a real line is found. If the
+    paragraph has no substantial line, the whole paragraph's tail is used, so a lone short thought
+    still shows something. Taking the last line rather than the paragraph tail matters for
+    multi-line reasoning, where earlier lines are already superseded context.
+
+    Truncation keeps the TAIL (with a leading 「…」) instead of the head. Under ``delta`` streaming
+    the newest characters arrive at the end of the line, so a head-capped line would freeze at the
+    first ~80 characters of a long sentence while the thought kept moving — a stale indicator. The
+    tail is, by definition, the latest thing the model said. Known cost: a cut tail can begin
+    mid-word/mid-clause; that is acceptable for a status line whose only job is "this is where the
+    reasoning is now". The returned string is never longer than ``limit`` (``…`` included).
+    """
+    if limit <= 0:
+        return ""
+    raw = session.thinking_text if isinstance(session.thinking_text, str) else ""
+    if not raw.strip():
+        return ""
+    paragraphs = [part for part in re.split(r"\n\s*\n", raw) if part.strip()]
+    if not paragraphs:
+        return ""
+    # A trailing fenced code block is DATA the reasoning is about, not a step ("```py" cleans down
+    # to "py"). Skip such blocks and describe the prose that introduced them; if the whole tail is
+    # code, fall back to the last paragraph so the line is never silently empty.
+    latest = ""
+    for part in reversed(paragraphs):
+        if part.lstrip().startswith(("```", "~~~")):
+            continue
+        latest = part
+        break
+    if not latest:
+        latest = paragraphs[-1]
+    chosen = ""
+    for line in reversed(latest.splitlines()):
+        cleaned = _thinking_step_text(line)
+        if len(cleaned) >= _THINKING_STEP_MIN_LINE_CHARS:
+            chosen = cleaned
+            break
+    if not chosen:
+        chosen = _thinking_step_text(latest)
+    if not chosen:
+        return ""
+    if len(chosen) <= limit:
+        return chosen
+    return "…" + chosen[-(limit - 1):]
+
+
+def _thinking_body_step_text(
+    session: CardSession, *, stream_thinking_to_body: bool
+) -> str:
+    """LOCAL PATCH (PATCH-040a): the reasoning step may fill the body's action slot — nothing else.
+
+    Narrow on purpose, because this is the body the user reads:
+
+    * ``stream_thinking_to_body`` on → the body already streams the reasoning; a second line would
+      duplicate it, so stay out of the way.
+    * A real answer exists (``answer_text``) or the turn is over → the slot belongs to the work, and
+      the indicator must yield immediately (a completed/failed body carries its own closing notice).
+    * An interaction pending/paused → the prompt owns the body; ``apply_task_presentation`` already
+      refuses to insert an action row there, and matching that rule here keeps the two in step.
+    * A stale turn (``task_presentation`` observation) → the honest line is the observation, not a
+      step that may be minutes old.
+    * No step yet → empty string, and the caller keeps the slot empty exactly as before.
+    """
+    if stream_thinking_to_body:
+        return ""
+    if session.status in {"completed", "failed"}:
+        return ""
+    if normalize_stream_text(session.answer_text).strip():
+        return ""
+    interaction = session.active_interaction
+    if interaction is not None and interaction.status in {"pending", "paused"}:
+        return ""
+    if task_presentation(session).observation:
+        return ""
+    return _thinking_step_line(session)
+
+
 def _header_action_text(
     session: CardSession, *, display_status: str, tool_activity: str = "full"
 ) -> str:
@@ -1256,7 +1415,12 @@ def _header_title_with_state(
         return configured_title
     interaction = session.active_interaction
     if interaction is not None and interaction.status == "pending":
-        return _sanitize_runtime_header(interaction.prompt) or configured_title
+        # LOCAL PATCH (PATCH-013): user reported the full prompt text as the
+        # (large-font) header duplicated the same prompt already shown in the
+        # card body. Header now shows only the bare state word; the caller
+        # (which used to prepend "待审批："/"待选择：" to this return value)
+        # is patched separately to not double up.
+        return "待审批" if interaction.kind == "approval" else "待选择"
     metrics = _runtime_header_metrics(session, display_status=display_status)
     if display_status == "completed":
         return f"✅ {configured_title}" + (f" · {metrics}" if metrics else "")
@@ -2417,11 +2581,17 @@ def _render_timeline_elements(
         ordered = panel_order
     for index, item in ordered:
         if item.kind == "reasoning":
-            content = _limit_text(
-                item.content,
-                max_reasoning_chars,
-                overflow_label="思考内容过长，已截断",
-            )
+            # LOCAL PATCH (PATCH-040a): the synthetic live entry is a stream — keep its TAIL so the
+            # newest thinking stays visible; archived 「思考 N」 entries keep the head-truncating
+            # `_limit_text` behaviour (and its overflow label) untouched.
+            if item is live_entry:
+                content = _limit_text_tail(item.content, max_reasoning_chars)
+            else:
+                content = _limit_text(
+                    item.content,
+                    max_reasoning_chars,
+                    overflow_label="思考内容过长，已截断",
+                )
             lines = [f"**{item.title}** · {item.status}"]
             if content:
                 if reasoning_format == "code" and item is not live_entry:
@@ -2914,8 +3084,13 @@ def _render_footer(
         # mid-turn: the core only sends tokens with turn.completed, so an approval that fires
         # during the run legitimately shows no counts rather than a fake ↑0 ↓0).
         waiting: list[str] = []
-        if session.tool_count and not compact and tool_activity != "hidden":
-            waiting.append(f"工具 #{session.tool_count}")
+        # LOCAL PATCH (PATCH-011): user asked to hide the tool-count field from
+        # every footer state (waiting/running/completed). Upstream shows it
+        # (v5.0.25: unless compact or card.tool_activity == "hidden"); suppressed
+        # here rather than deleting the upstream code, so a future HFC re-render
+        # only needs this block re-applied.
+        # if session.tool_count and not compact and tool_activity != "hidden":
+        #     waiting.append(f"工具 #{session.tool_count}")
         if session.created_at:
             # Only once there is a second to show: a freshly-armed approval would otherwise read
             # "0s · 等待选择 · ⏳ 5 分钟后过期", which is noise, not information.
@@ -2940,9 +3115,10 @@ def _render_footer(
         # the title — the user asked for "工具 N · <time>" order in both places (it used to be
         # time then count here).
         running = [f"{_spinner_frame()} {_status_tag('执行中', 'blue')}"] if include_status else []
-        if session.tool_count and not compact and tool_activity != "hidden":
-            # Maintainer note (contract change): hash before the count, matching the title.
-            running.append(f"工具 #{session.tool_count}")
+        # LOCAL PATCH (PATCH-011): tool-count suppressed in every footer state.
+        # if session.tool_count and not compact and tool_activity != "hidden":
+        #     # Maintainer note (contract change): hash before the count, matching the title.
+        #     running.append(f"工具 #{session.tool_count}")
         running.append(_format_duration(max(0.0, _time.time() - float(session.created_at))))
         # Maintainer note (contract change): the footer repeats the title's action phrase
         # ("正在读取文件") so the state line reads the same wherever the eye lands — the user
@@ -2954,6 +3130,20 @@ def _render_footer(
     tokens = session.tokens if isinstance(session.tokens, dict) else {}
     input_tokens = _safe_int(tokens.get("input_tokens"))
     output_tokens = _safe_int(tokens.get("output_tokens"))
+    # LOCAL PATCH (PATCH-007): rolling per-call cache hit rate from cache_history
+    # ([[prompt, cache_read], ...] last 10 API calls); falls back to cumulative
+    # prompt/cache_read when the history payload is absent.
+    prompt_tokens = _safe_int(tokens.get("prompt_tokens"))
+    cache_read_tokens = _safe_int(tokens.get("cache_read_tokens"))
+    cache_rate = ""
+    cache_history = tokens.get("cache_history")
+    if isinstance(cache_history, list) and cache_history:
+        h_prompt = sum(int(p) for p, c in cache_history if int(p) > 0)
+        h_read = sum(int(c) for p, c in cache_history if int(p) > 0)
+        if h_prompt > 0 and h_read > 0:
+            cache_rate = f"cache {min(100, max(0, round(h_read / h_prompt * 100)))}%"
+    if not cache_rate and prompt_tokens > 0 and cache_read_tokens > 0:
+        cache_rate = f"cache {min(100, max(0, round(cache_read_tokens / prompt_tokens * 100)))}%"
     try:
         duration = float(session.duration)
     except (TypeError, ValueError):
@@ -3001,6 +3191,7 @@ def _render_footer(
         "model": html.escape(model, quote=True) if compact else _colored_model_label(model),
         "input_tokens": f"↑{_format_count(input_tokens)}",
         "output_tokens": f"↓{_format_count(output_tokens)}",
+        "cache_rate": cache_rate,
         "context": (
             f"ctx {_format_count(used_context)}/"
             f"{_format_count(max_context)} {context_percent}%"
@@ -3009,10 +3200,11 @@ def _render_footer(
         "output_rate": _format_output_rate(tokens),
     }
     selected = []
-    if session.tool_count and not compact:
-        # Maintainer note (contract change): the count leads the other metrics, matching the title
-        # (it used to be appended last, after ctx); it carries a hash, per the user's request.
-        selected.append(f"工具 #{session.tool_count}")
+    # LOCAL PATCH (PATCH-011): tool-count suppressed in every footer state.
+    # if session.tool_count and not compact:
+    #     # Maintainer note (contract change): the count leads the other metrics, matching the title
+    #     # (it used to be appended last, after ctx); it carries a hash, per the user's request.
+    #     selected.append(f"工具 #{session.tool_count}")
     fields = DEFAULT_FOOTER_FIELDS if footer_fields is None else footer_fields
     available = {
         "duration": duration > 0, "model": model != "Unknown",
@@ -3021,6 +3213,9 @@ def _render_footer(
         "context": max_context > 0 and "used_tokens" in context,
         "subscription_usage": bool(subscription_usage),
         "output_rate": bool(values["output_rate"]),
+        # LOCAL PATCH (PATCH-007): upstream v5 filters every footer (not only the
+        # compact task preset) by availability; keep the rolling cache_rate visible.
+        "cache_rate": bool(cache_rate),
     }
     fields = [field for field in fields if available.get(field, False)]
     for field in fields:
@@ -3097,3 +3292,23 @@ def _limit_text(text: str, limit: int, *, overflow_label: str = "内容已折叠
         return text
     suffix = f"\n> {overflow_label}"
     return text[: max(0, limit - len(suffix))].rstrip() + suffix
+
+
+def _limit_text_tail(text: str, limit: int, *, prefix: str = "…") -> str:
+    """LOCAL PATCH (PATCH-040a): keep the END of a still-growing text, not its beginning.
+
+    Only the synthetic 「实时思考」/「结束前思考」 entry uses this. That entry is the live stream: its
+    useful content is whatever arrived LAST, while ``_limit_text`` kept the first N characters and
+    replaced everything after them with 「思考内容过长，已截断」 — the user could no longer see what the
+    model was doing right now. Archived 「思考 N」 entries keep the head-truncating behaviour: they
+    are finished prose meant to be read from the start.
+
+    The result never exceeds ``limit`` characters (prefix included), so the card budget the caller
+    computed with ``max_reasoning_chars`` is unchanged.
+    """
+    if limit <= 0 or len(text) <= limit:
+        return text
+    keep = limit - len(prefix)
+    if keep <= 0:
+        return prefix[:limit]
+    return prefix + text[-keep:]
