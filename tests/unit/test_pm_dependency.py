@@ -1010,6 +1010,9 @@ def test_ensure_matching_runtime_still_registers_and_resolves_new_python(tmp_pat
     old, new = tmp_path / 'generation-a/bin/python', tmp_path / 'generation-b/bin/python'
     selected = iter([old, new])
     monkeypatch.setattr(cli, '_detect_hermes_runtime_python', lambda *a, **kw: next(selected))
+    # LOCAL PATCH (PATCH-041): PM admission now also requires the checkout's own
+    # committed selection; this fixture models a PM-managed install.
+    monkeypatch.setattr(cli, '_pm_managed_runtime_python', lambda *a, **kw: old)
     monkeypatch.setattr(pm, 'available', lambda root: True)
     receipt = SimpleNamespace(
         python=old, rollback=lambda: pytest.fail('unexpected rollback')
@@ -1032,6 +1035,8 @@ def test_pm_resolution_failure_rolls_back_registration(tmp_path, monkeypatch):
     root.mkdir()
     selected = iter([tmp_path / 'python', None])
     monkeypatch.setattr(cli, '_detect_hermes_runtime_python', lambda *a, **kw: next(selected))
+    # LOCAL PATCH (PATCH-041): see the registration test above; PM-managed here.
+    monkeypatch.setattr(cli, '_pm_managed_runtime_python', lambda *a, **kw: tmp_path / 'python')
     monkeypatch.setattr(pm, 'available', lambda root: True)
     rolled = []
     monkeypatch.setattr(pm, 'ensure', lambda *a, **kw: SimpleNamespace(rollback=lambda: rolled.append(True)))
