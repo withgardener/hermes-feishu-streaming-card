@@ -399,6 +399,75 @@ EXPECTED_RENDERED_HASHES_0235 = {
 TOPOLOGY_HASHES = (SOURCE_HASHES, SOURCE_HASHES_0227, SOURCE_HASHES_0230,
                    SOURCE_HASHES_0231, SOURCE_HASHES_0232, SOURCE_HASHES_0233,
                    SOURCE_HASHES_0234, SOURCE_HASHES_0235)
+# LOCAL PATCH (PATCH-042, re-ported to HFC 5.0.32 / carried onto 5.0.33): this
+# deployment's Hermes branch carries PATCH-007 -- nine lines appended to
+# TurnRunner's provider-usage assembly in gateway/run_turn_runner.py, OUTSIDE
+# every HFC-owned marker (an install keeps them, and remove_patch cannot strip
+# them). The pinned closed cohort names that one file byte-for-byte in both its
+# clean and its rendered form, so the whole topology check failed closed and
+# admission completion was unavailable even though every other file and the
+# loaded function shapes were exact.
+#
+# Accept exactly one documented local variant and nothing else: both cohorts
+# still name every file of the closed set, so a mixed tree, an unknown upstream
+# build, an extra local edit, or a dropped PATCH-007 block still fails closed.
+#
+# TODO(PATCH-042): re-measure both digests against the Hermes v0.23.4 candidate
+#   tree (branch ``hfc-integration-v0.23.4-hfc5.0.32-prod``,
+#   ``gateway/run_turn_runner.py`` = v0.23.4 bytes + PATCH-007's nine lines after
+#   the HFC ``provider_usage`` block). Clean form = the re-serialised function
+#   source ``_read_023_set_sources`` digests; rendered form = whole-file sha256
+#   of the HFC 5.0.32 render. They are left empty on purpose: an empty digest
+#   can never match, so the closure stays fail-closed (admission_completion
+#   False, compatibility partial) until the candidate exists and the numbers are
+#   measured -- it must never be guessed.
+LOCAL_SOURCE_HASHES_0234: dict[str, str] = {
+    **SOURCE_HASHES_0234,
+    "gateway.run_turn_runner": "",
+}
+LOCAL_EXPECTED_RENDERED_HASHES_0234: dict[str, str] = {
+    **EXPECTED_RENDERED_HASHES_0234,
+    "gateway/run_turn_runner.py": "",
+}
+
+
+# TODO(PATCH-042, v0.23.5): the same single documented variant for the v0.23.5
+#   cohort (Hermes commit a428f5344f77 + PATCH-007's nine lines). Both digests
+#   stay empty here on purpose -- the v0.23.5 candidate tree is rendered by a
+#   separate job (待渲染后填), and an empty digest can never match, so the
+#   0235 local path stays fail-closed (admission_completion False) until the
+#   numbers are measured. They must never be guessed.
+LOCAL_SOURCE_HASHES_0235: dict[str, str] = {
+    **SOURCE_HASHES_0235,
+    "gateway.run_turn_runner": "",
+}
+LOCAL_EXPECTED_RENDERED_HASHES_0235: dict[str, str] = {
+    **EXPECTED_RENDERED_HASHES_0235,
+    "gateway/run_turn_runner.py": "",
+}
+
+
+def local_cohort_pending() -> tuple[str, ...]:
+    """LOCAL PATCH (PATCH-042): local-cohort entries whose digests are not measured yet."""
+    return tuple(sorted(
+        name for name, digest in (
+            *LOCAL_SOURCE_HASHES_0234.items(),
+            *LOCAL_EXPECTED_RENDERED_HASHES_0234.items(),
+        )
+        if not digest
+    ))
+
+
+def local_cohort_0235_pending() -> tuple[str, ...]:
+    """LOCAL PATCH (PATCH-042): unmeasured v0.23.5 local-cohort entries (fail-closed)."""
+    return tuple(sorted(
+        name for name, digest in (
+            *LOCAL_SOURCE_HASHES_0235.items(),
+            *LOCAL_EXPECTED_RENDERED_HASHES_0235.items(),
+        )
+        if not digest
+    ))
+
 _FUNCTIONS = {
     "gateway.platforms.base": ("_split_post_delivery_entry",
                                "BasePlatformAdapter.send_typing", "BasePlatformAdapter.on_processing_start"),
@@ -715,8 +784,12 @@ def _read_023_set_sources(
             key = None
             if name in owned:
                 peer_sources = None
+                # LOCAL PATCH (PATCH-042): the documented local variant keeps the
+                # byte-for-byte peer-contract read of gateway.platforms.base.
                 if name == "gateway.platforms.base" and source_hashes in (
-                    SOURCE_HASHES_0232, SOURCE_HASHES_0233, SOURCE_HASHES_0234, SOURCE_HASHES_0235,
+                    SOURCE_HASHES_0232, SOURCE_HASHES_0233, SOURCE_HASHES_0234,
+                    SOURCE_HASHES_0235, LOCAL_SOURCE_HASHES_0234,
+                    LOCAL_SOURCE_HASHES_0235,
                 ):
                     from .install.source_layout import read_peer_contract_sources
                     peer_sources = read_peer_contract_sources(root)
@@ -778,9 +851,10 @@ def source_bytes_0230(
 def source_bytes_0231(
     root: Path,
 ) -> tuple[dict[str, bytes], dict[str, bytes]] | None:
-    return _read_023_set_sources(
+    pair = _read_023_set_sources(
         root, SOURCE_HASHES_0231, (EXPECTED_RENDERED_HASHES_0231,),
     )
+    return pair
 
 
 def source_bytes_0232(
@@ -802,16 +876,41 @@ def source_bytes_0233(
 def source_bytes_0234(
     root: Path,
 ) -> tuple[dict[str, bytes], dict[str, bytes]] | None:
-    return _read_023_set_sources(
+    pair = _read_023_set_sources(
         root, SOURCE_HASHES_0234, (EXPECTED_RENDERED_HASHES_0234,),
+    )
+    if pair is not None:
+        return pair
+    # LOCAL PATCH (PATCH-042): the one documented local variant (PATCH-007's nine
+    # lines in gateway/run_turn_runner.py). Same whole-file contract; anything
+    # else fails closed. While the digests are still unmeasured the empty strings
+    # cannot match, so this returns None and admission stays fail-closed.
+    if local_cohort_pending():
+        return None
+    return _read_023_set_sources(
+        root, LOCAL_SOURCE_HASHES_0234,
+        (LOCAL_EXPECTED_RENDERED_HASHES_0234,),
     )
 
 
 def source_bytes_0235(
     root: Path,
 ) -> tuple[dict[str, bytes], dict[str, bytes]] | None:
-    return _read_023_set_sources(
+    pair = _read_023_set_sources(
         root, SOURCE_HASHES_0235, (EXPECTED_RENDERED_HASHES_0235,),
+    )
+    if pair is not None:
+        return pair
+    # LOCAL PATCH (PATCH-042): the one documented local variant on v0.23.5
+    # (PATCH-007's nine lines in gateway/run_turn_runner.py). Same whole-file
+    # contract; anything else fails closed. While the v0.23.5 digests are still
+    # unmeasured the empty strings cannot match, so this returns None and
+    # admission stays fail-closed.
+    if local_cohort_0235_pending():
+        return None
+    return _read_023_set_sources(
+        root, LOCAL_SOURCE_HASHES_0235,
+        (LOCAL_EXPECTED_RENDERED_HASHES_0235,),
     )
 
 
@@ -1098,6 +1197,7 @@ def verified(
         if expected in (
             SOURCE_HASHES_0230, SOURCE_HASHES_0231, SOURCE_HASHES_0232,
             SOURCE_HASHES_0233, SOURCE_HASHES_0234, SOURCE_HASHES_0235,
+            LOCAL_SOURCE_HASHES_0234, LOCAL_SOURCE_HASHES_0235,
         ):
             settlement = modules.get("gateway.session_settlement_recovery")
             workers = modules.get("gateway.session_runtime_workers")
@@ -1143,7 +1243,8 @@ def verified(
                         or "release_admission_media" not in
                         settlement._release_media.__code__.co_names):
                     return False
-        if expected in (SOURCE_HASHES_0233, SOURCE_HASHES_0234, SOURCE_HASHES_0235):
+        if expected in (SOURCE_HASHES_0233, SOURCE_HASHES_0234, SOURCE_HASHES_0235,
+                        LOCAL_SOURCE_HASHES_0234, LOCAL_SOURCE_HASHES_0235):
             persistence_mod = modules.get("gateway.session_persistence")
             if persistence_mod is None:
                 return False
@@ -1187,7 +1288,8 @@ def verified(
             if (sqlite_runtime_mod is not None and sqlite_ends_mod is not None
                     and getattr(sqlite_runtime_mod, "_runtime_ends", None) is not sqlite_ends_mod):
                 return False
-            if expected in (SOURCE_HASHES_0234, SOURCE_HASHES_0235):
+            if expected in (SOURCE_HASHES_0234, SOURCE_HASHES_0235,
+                            LOCAL_SOURCE_HASHES_0234, LOCAL_SOURCE_HASHES_0235):
                 vocabulary_mod = modules.get("persistence.authority.vocabulary")
                 if vocabulary_mod is not None:
                     retry_helper = getattr(vocabulary_mod, "retry_input", None)
