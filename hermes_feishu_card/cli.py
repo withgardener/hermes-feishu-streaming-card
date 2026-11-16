@@ -2074,7 +2074,7 @@ def _ensure_hermes_runtime_package(
         print("runtime package: skipped (Hermes venv Python not found)")
         return
     from .install import pm_dependency
-    # LOCAL PATCH (PATCH-041): a shipped pm/ package is not proof that PM owns
+    # LOCAL PATCH (PATCH-043): a shipped pm/ package is not proof that PM owns
     # this install. This deployment runs an external-stamp layout: the checkout's
     # venv is built and owned outside PM and no dependency facts are committed.
     # Requiring PM admission there registered a member, let PM commit a fresh

@@ -15,7 +15,7 @@ working untouched, and any mixed or extra edit still fails closed.
 Both the env var and a repository sibling are searched, so a plain
 ``pytest tests/unit`` on this deployment really runs these assertions. For a
 hard gate run ``tools/local_patch_gate.py``: it pins the checkout, runs this
-file together with the PATCH-041 suite, and exits non-zero on any skip, error
+file together with the PATCH-043 suite, and exits non-zero on any skip, error
 or failure.
 
 The two digests are measured against the v0.23.4 candidate tree, which is built
