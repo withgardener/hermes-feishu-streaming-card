@@ -12,17 +12,19 @@ PATCH-042 accepts exactly one extra whole-file variant. These tests pin that
 contract: only ``gateway.run_turn_runner`` may differ, the upstream pair keeps
 working untouched, and any mixed or extra edit still fails closed.
 
-GATE: a checkout is DISCOVERED (this file's repo sibling, HERMES_DIR/HERMES_HOME,
-then ``$HOME/.hermes/hermes-agent``) instead of being env-var-only, so a plain
-``pytest tests/unit`` on this deployment really runs these assertions. For a
-hard gate that also refuses to skip, run ``tools/local_patch_gate.py``: it pins
-the checkout, runs this file together with the PATCH-043 suite, and exits
-non-zero on any skip, error or failure. On a host with no v0.23.1 checkout the
-tests skip with the exact path list they tried -- never silently pass.
+GATE: the checkout is NAMED (``HFC_PATCH042_HERMES_ROOT`` / HERMES_DIR /
+HFC_HERMES_DIR / HERMES_AGENT_ROOT), or, when nothing is named, discovered
+unambiguously among this repo's siblings. A named target that is not a v0.23.1
+checkout carrying PATCH-007 FAILS instead of falling through to something else,
+and the production checkout (``$HOME/.hermes/hermes-agent``) is never an
+implicit candidate: after a stage move the only way to test it is to name it.
+For a hard gate that also refuses to skip, run ``tools/local_patch_gate.py``: it
+pins the checkout, runs this file together with the PATCH-043 suite, and exits
+non-zero on any skip, error or failure. Ambiguity is never resolved by guessing;
+the skip names every candidate it saw.
 """
 from __future__ import annotations
 
-import os
 import shutil
 import subprocess
 from hashlib import sha256
@@ -32,6 +34,7 @@ import pytest
 
 from hermes_feishu_card import admission_topology_0226 as topology
 from hermes_feishu_card.install import decomposed_ownership
+from gate_targets import carries_pinned_tag, candidates, named, siblings
 
 ENV = "HFC_PATCH042_HERMES_ROOT"
 TARGET = "gateway/run_turn_runner.py"
@@ -51,51 +54,59 @@ PATCH_LINES = (
 )
 
 
-def _candidates():
+def _named() -> list[Path]:
+    return named()
+
+
+def _siblings() -> list[Path]:
+    """This repo's siblings that carry the pinned target, minus production."""
+    return siblings(__file__, _has_patch_carrier)
+
+
+def _candidates() -> list[Path]:
     """Every checkout this deployment could mean, in preference order."""
-    seen: list[Path] = []
-    names = (ENV, "HERMES_DIR", "HFC_HERMES_DIR", "HERMES_AGENT_ROOT")
-    for name in names:
-        value = os.environ.get(name, "").strip()
-        if value:
-            seen.append(Path(value).expanduser())
-    repo = Path(__file__).resolve().parents[2]
-    for sibling in ("worktree-v0231", "hermes-agent", "sandbox-v0231"):
-        seen.append(repo.parent / sibling)
-    home = os.environ.get("HERMES_HOME", "").strip()
-    if home:
-        seen.append(Path(home).expanduser().parent / "hermes-agent")
-    seen.append(Path.home() / ".hermes" / "hermes-agent")
-    unique: list[Path] = []
-    for candidate in seen:
-        if candidate not in unique:
-            unique.append(candidate)
-    return unique
+    return candidates(__file__, _has_patch_carrier)
+
+
+def _has_patch_carrier(root: Path) -> bool:
+    """Cheap structural test: the pinned target and its PATCH-007 original."""
+    if not (root / TARGET).is_file() or not (root / BAK).is_file():
+        return False
+    return carries_pinned_tag(root)
 
 
 def _is_v0231_checkout(root: Path) -> bool:
-    if not (root / TARGET).is_file() or not (root / BAK).is_file():
-        return False
-    try:
-        subprocess.run(
-            ["git", "-C", str(root), "cat-file", "-e", "v0.23.1^{commit}"],
-            check=True, capture_output=True,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return True
+    return _has_patch_carrier(root)
 
 
 def _root() -> Path:
+    """The named checkout, else the one unambiguous sibling. Never a production tree.
+
+    A name that does not qualify FAILS: falling through to another checkout (the
+    live one especially) would report a verdict about a tree nobody asked about.
+    """
     checked = _candidates()
-    for candidate in checked:
-        if _is_v0231_checkout(candidate):
-            return candidate
+    qualifying = [candidate for candidate in checked if _is_v0231_checkout(candidate)]
+    tried = ", ".join(str(path) for path in checked) or "(none)"
+    if len(qualifying) == 1:
+        return qualifying[0]
+    if len(qualifying) > 1:
+        pytest.skip(
+            "several checkouts could be the target ("
+            f"{', '.join(str(path) for path in qualifying)}); set {ENV} to the one "
+            "to test. Guessing could silently verify the wrong tree."
+        )
+    if _named():
+        pytest.fail(
+            f"{ENV} (or another explicit target) does not name a v0.23.1 checkout "
+            f"carrying PATCH-007; tried: {tried}. A named target never falls "
+            "through to another checkout."
+        )
     pytest.skip(
-        f"no v0.23.1 checkout carrying PATCH-007 was found (tried: "
-        f"{', '.join(str(path) for path in checked)}). Set {ENV}, or run the "
-        "explicit gate: tools/local_patch_gate.py --hermes-root <checkout> "
-        "(that gate fails instead of skipping)."
+        f"no v0.23.1 checkout carrying PATCH-007 was found among this repo's "
+        f"siblings (tried: {tried}). Set {ENV}, or run the explicit gate: "
+        "tools/local_patch_gate.py --hermes-root <checkout> (that gate fails "
+        "instead of skipping)."
     )
 
 

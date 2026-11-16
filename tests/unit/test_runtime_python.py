@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -10,12 +9,19 @@ import pytest
 
 from hermes_feishu_card.install import plugin, runtime_python
 from hermes_feishu_card import cli
+from gate_targets import carries_pinned_tag, named, siblings
 
 # LOCAL PATCH (PATCH-043): the checkout whose real `pm` package pins the
-# facts-row semantics (`pm.extras.venv_selection_recorded`). Absent in a stock
-# HFC checkout, so only the real-PM fidelity case is skipped there; every other
-# case below runs against a synthetic PM and needs no Hermes tree.
+# facts-row semantics (`pm.extras.venv_selection_recorded`). Name it with
+# HFC_PATCH043_HERMES_ROOT (or HERMES_DIR / HFC_HERMES_DIR / HERMES_AGENT_ROOT);
+# with nothing named, one unambiguous repo sibling is used. The production
+# checkout is never an implicit candidate, and a name that does not qualify
+# FAILS rather than falling through -- only the real-PM fidelity cases need this
+# tree, so they skip (never silently pass) when it cannot be identified.
 COHORT_ENV = "HFC_PATCH043_HERMES_ROOT"
+EXPLICIT_ENVS = (
+    COHORT_ENV, "HERMES_DIR", "HFC_HERMES_DIR", "HERMES_AGENT_ROOT",
+)
 
 
 def _pm(root, body, *, recorded=False, real_pm=True):
@@ -38,23 +44,37 @@ def _legacy(root):
     return path
 
 
+def _qualifies(candidate: Path) -> bool:
+    return (candidate / "pm" / "extras.py").is_file() and carries_pinned_tag(candidate)
+
+
+def _named():
+    return named()
+
+
+def _siblings():
+    """This repo's siblings that carry the pinned PM, minus production."""
+    return siblings(__file__, _qualifies)
+
+
 def _hermes_root():
-    """The checkout that supplies the real pm package, or None."""
-    candidates = []
-    raw = os.environ.get(COHORT_ENV, "").strip()
-    if raw:
-        candidates.append(Path(raw))
-    for name in ("HERMES_DIR", "HFC_HERMES_DIR", "HERMES_AGENT_ROOT"):
-        value = os.environ.get(name, "").strip()
-        if value:
-            candidates.append(Path(value))
-    candidates.append(Path(runtime_python.__file__).resolve().parents[3] / "worktree-v0231")
-    home = os.environ.get("HERMES_HOME", "").strip()
-    if home:
-        candidates.append(Path(home) / "hermes-agent")
+    """The checkout that supplies the real pm package, or None.
+
+    Named beats discovered, and a name never falls through: pointing
+    HFC_PATCH043_HERMES_ROOT at a moved stage must fail, not quietly test the
+    live tree.
+    """
+    candidates = _named() or _siblings()
     for candidate in candidates:
-        if (candidate / "pm" / "extras.py").is_file():
+        if _qualifies(candidate):
             return candidate
+    tried = ", ".join(str(path) for path in candidates) or "(none)"
+    if _named():
+        pytest.fail(
+            f"{COHORT_ENV} (or another explicit target) does not name a checkout "
+            f"with pm/extras.py; tried: {tried}. A named target never falls "
+            "through to another checkout."
+        )
     return None
 
 
