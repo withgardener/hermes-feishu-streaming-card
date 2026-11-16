@@ -11,11 +11,11 @@ import pytest
 from hermes_feishu_card.install import plugin, runtime_python
 from hermes_feishu_card import cli
 
-# LOCAL PATCH (PATCH-041): the checkout whose real `pm` package pins the
+# LOCAL PATCH (PATCH-043): the checkout whose real `pm` package pins the
 # facts-row semantics (`pm.extras.venv_selection_recorded`). Absent in a stock
 # HFC checkout, so only the real-PM fidelity case is skipped there; every other
 # case below runs against a synthetic PM and needs no Hermes tree.
-COHORT_ENV = "HFC_PATCH041_HERMES_ROOT"
+COHORT_ENV = "HFC_PATCH043_HERMES_ROOT"
 
 
 def _pm(root, body, *, recorded=False, real_pm=True):
@@ -213,7 +213,7 @@ def test_real_pm_managed_tree_selects_the_committed_environment(tmp_path, monkey
 
 
 def test_patched_admission_gate_follows_the_committed_selection(tmp_path, monkeypatch):
-    """PATCH-041 keys admission on the checkout's selection, not on pm/ shipping."""
+    """PATCH-043 keys admission on the checkout's selection, not on pm/ shipping."""
     from types import SimpleNamespace
     from hermes_feishu_card.install import pm_dependency
 

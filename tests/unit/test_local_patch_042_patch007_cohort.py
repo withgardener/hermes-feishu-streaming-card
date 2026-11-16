@@ -16,7 +16,7 @@ GATE: a checkout is DISCOVERED (this file's repo sibling, HERMES_DIR/HERMES_HOME
 then ``$HOME/.hermes/hermes-agent``) instead of being env-var-only, so a plain
 ``pytest tests/unit`` on this deployment really runs these assertions. For a
 hard gate that also refuses to skip, run ``tools/local_patch_gate.py``: it pins
-the checkout, runs this file together with the PATCH-041 suite, and exits
+the checkout, runs this file together with the PATCH-043 suite, and exits
 non-zero on any skip, error or failure. On a host with no v0.23.1 checkout the
 tests skip with the exact path list they tried -- never silently pass.
 """
