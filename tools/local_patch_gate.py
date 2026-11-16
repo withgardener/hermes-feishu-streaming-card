@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Hard gate for the local-patch suites this deployment depends on.
 
-Why this exists: the PATCH-042 cohort tests and the PATCH-041 PM-selection
+Why this exists: the PATCH-042 cohort tests and the PATCH-043 PM-selection
 tests need a Hermes v0.23.1 checkout. When it was only read from an env var,
 `pytest tests/unit` silently skipped both gates, so a drifted hash or a broken
 PM gate could reach staging unproven. This runner pins the checkout, points the
@@ -166,7 +166,7 @@ def main(argv: list[str] | None = None) -> int:
         "HERMES_DISABLE_LAZY_INSTALLS": "1",
         "HFC_FIXED_TAG_SOURCE_ROOT": str(fixed_root),
         "HFC_PATCH042_HERMES_ROOT": str(hermes_root),
-        "HFC_PATCH041_HERMES_ROOT": str(hermes_root),
+        "HFC_PATCH043_HERMES_ROOT": str(hermes_root),
         "PYTHONPATH": str(REPO),
     })
     (scratch / "tmp").mkdir()

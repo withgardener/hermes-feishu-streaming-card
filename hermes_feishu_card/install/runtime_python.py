@@ -12,7 +12,7 @@ class PMRuntimeRefused(ValueError):
     """A PM checkout was found but its selected runtime cannot be verified."""
 
 
-# LOCAL PATCH (PATCH-041): also report whether PM *recorded* a dependency
+# LOCAL PATCH (PATCH-043): also report whether PM *recorded* a dependency
 # selection, not just whether it resolves to a usable venv. `committed_venv`
 # answers None both for "this is a pre-PM tree" and for "a venv row exists but
 # names no environment"; only the first may keep the ordinary in-tree venv path.
@@ -69,7 +69,7 @@ def pm_managed_runtime_python(
         raise PMRuntimeRefused("Hermes PM runtime selection probe failed") from exc
     if result.returncode != 0:
         raise PMRuntimeRefused("Hermes PM runtime selection probe failed")
-    # LOCAL PATCH (PATCH-041): a recorded venv row that resolves to no usable
+    # LOCAL PATCH (PATCH-043): a recorded venv row that resolves to no usable
     # environment is a PM install we cannot verify, not a pre-PM tree. Falling
     # back to the checkout venv there installs into a tree PM has already
     # replaced (the 2026-10 ABI/import outage class), so refuse instead.
