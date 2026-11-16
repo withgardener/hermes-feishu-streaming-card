@@ -48,6 +48,14 @@ CORE = (
     "tests/unit/test_pm_dependency.py",
     "tests/unit/test_admission_completion_detection.py",
 )
+# --scope full adds the ownership/rebind files. On this host three nodes in
+# them spin at ~100% CPU without ever failing, identically on the pristine tag
+# tree (bounded -v runs pin them): hybrid_gateway_ownership::
+# test_exact_historical_504_install_remains_inspectable_and_restorable,
+# install_v3_transaction::test_inspect_fixed_tag_install_rejects_patched_source_drift
+# and admission_completion_detection::
+# test_detector_exposes_admission_limit_without_disabling_ordinary_delivery.
+# Run full with a wall-clock bound, or deselect those three.
 FULL = (
     "tests/unit/test_hybrid_gateway_ownership.py",
     "tests/unit/test_issue470_config_ownership.py",
