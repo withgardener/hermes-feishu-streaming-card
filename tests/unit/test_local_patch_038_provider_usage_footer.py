@@ -18,10 +18,10 @@ billing provider ``custom:okhema`` (``state.db`` ``session_model_usage``), the g
 ``custom:okhema`` down to ``custom`` and keeps the pre-normalisation value in
 ``agent.requested_provider``. That is exactly the shape PATCH-002/PATCH-038 were written for.
 
-Two strict-xfail cases record the measured gap: with 5.0.25's native
-``hook_runtime.effective_response_route`` the same turn renders ``GPT-6.1-Terra`` (family prefix and
-channel both gone), and the ``provider_usage`` anchor is no longer declared, so a future upstream
-move of the result dict would again fail silently with doctor green.
+Two further cases pin the boundaries the channel label must not cross: a route with no
+``base:channel`` identity never grows one, and a channel wired to a different bucket is
+ignored. ``provider_usage`` stays a declared anchor so a future move of the result dict
+fails doctor/preflight instead of degrading the footer silently.
 
 No network, no listener: every payload is built in-process.
 """
@@ -34,13 +34,14 @@ import pytest
 
 from hermes_feishu_card import hook_runtime
 from hermes_feishu_card.events import SidecarEvent
-from hermes_feishu_card.install import patcher
+from hermes_feishu_card.install import detect, patcher
 from hermes_feishu_card.install.provider_route import (
     apply_provider_route_patch,
     remove_provider_route_patch,
 )
 from hermes_feishu_card.render import render_card
 from hermes_feishu_card.session import CardSession
+from hermes_feishu_card.session_store import SessionStore
 
 # Verbatim shape of gateway/run_turn_runner.py::TurnRunner._run_sync_scoped (v0.22.5/v0.23.x):
 # the result dict lives in the extracted body, reached through run_sync.
@@ -172,16 +173,6 @@ def test_a_drifted_result_shape_is_left_untouched_rather_than_guessed():
 # --- the footer, end to end ------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "PATCH-038 behaviour not natively replaced: the rendered SCOPED_USAGE capture resolves the "
-        "route through hook_runtime.effective_response_route(), which rejects the production shape "
-        "(model 'CODEX/GPT-6.1-Terra', provider 'custom', requested 'custom:okhema') because the "
-        "model prefix is not the provider; the else-branch then strips the family prefix and the "
-        "footer renders 'GPT-6.1-Terra'. 5.0.13 rendered 'OKHEMA/CODEX/GPT-6.1-Terra'."
-    ),
-)
 @pytest.mark.parametrize(
     "agent",
     [
@@ -234,14 +225,115 @@ def test_negative_control_without_the_capture_the_channel_is_gone():
     assert "OKHEMA/" not in footer
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "PATCH-038's loud-failure half was not replaced: 5.0.13 declared 'provider_usage' in "
-        "patcher.DECOMPOSED_LAYOUT_MARKERS so doctor/preflight reported a missing anchor. 5.0.25 "
-        "has no such capability, so a future upstream move of the result dict degrades the footer "
-        "silently with doctor green — the exact failure PATCH-038 was created for."
-    ),
+@pytest.mark.parametrize(
+    "agent",
+    [
+        _agent(requested_provider=None),
+        _agent(requested_provider="custom"),
+    ],
+    ids=["no-requested-provider", "bucket-only-requested-provider"],
 )
+def test_footer_never_invents_a_channel(agent):
+    """No ``base:channel`` identity means no channel — and none is fabricated.
+
+    5.0.13 leaked the runtime bucket (``custom/CODEX/GPT-6.1-Terra``); showing a generic
+    bucket is worse than showing the model alone, and inventing ``OKHEMA`` would be worse
+    still, so the contract here is only "the model is named, no channel appears".
+    """
+    usage = _run_capture(SCOPED_SOURCE, agent)
+    footer = _footer(usage)
+
+    assert "OKHEMA" not in footer
+    assert "custom/" not in footer
+    assert MAIN_MODEL.split("/", 1)[1] in footer
+
+
+def test_a_channel_wired_to_another_bucket_is_refused():
+    """The channel must extend the runtime provider; a foreign identity cannot relabel it."""
+    usage = _run_capture(SCOPED_SOURCE, _agent(requested_provider="antigravity:gemini"))
+    footer = _footer(usage)
+
+    assert "ANTIGRAVITY" not in footer
+    assert "OKHEMA" not in footer
+    assert MAIN_MODEL.split("/", 1)[1] in footer
+
+
+def test_a_real_completion_event_survives_the_checkpoint_round_trip(tmp_path):
+    """event -> CardSession -> SessionStore -> reload -> rendered footer.
+
+    The sidecar renders from checkpoints after a restart, so the channel has to be part of
+    the persisted session, not of the in-memory handoff only.
+    """
+    usage = _run_capture(SCOPED_SOURCE, _agent())
+    data = hook_runtime._event_data(
+        "message.completed",
+        {"agent_result": {"final_response": "查完了：/var 占用 71%", **usage}},
+        None,
+        None,
+    )
+    session = CardSession(conversation_id="conv-1", message_id="msg-1", chat_id="chat-1")
+    session.apply(
+        SidecarEvent.from_dict(
+            {
+                "schema_version": "1",
+                "event": "message.completed",
+                "conversation_id": "conv-1",
+                "message_id": "msg-1",
+                "chat_id": "chat-1",
+                "platform": "feishu",
+                "sequence": 3,
+                "created_at": 1700000000.0,
+                "data": data,
+            }
+        )
+    )
+
+    store = SessionStore(tmp_path)
+    store.save("conv-1", session, "msg-1", "bot-1", "", {}, "probe-client")
+    records = store.load()
+
+    assert records, "checkpoint was not readable back"
+    card = render_card(records[0]["session"], **PROD_RENDER)
+    footer = next(
+        str(element.get("content") or "")
+        for element in card.get("body", {}).get("elements") or []
+        if element.get("element_id") == "footer"
+    )
+    assert footer.startswith(f"OKHEMA/{MAIN_MODEL}")
+
+
+# --- the anchor (PATCH-038's loud-failure half) -----------------------------
+
+
 def test_the_provider_usage_anchor_is_declared_for_doctor():
+    assert patcher.DECOMPOSED_LAYOUT_MARKERS["provider_usage"] == SCOPED_MARKER_BEGIN
+
+
+def test_a_tree_without_the_result_dict_reports_the_anchor_without_refusing_the_layout():
+    """Visible and singular, but not a hard layout gate (mirrors the 5.0.13 contract).
+
+    A minimal source set has no gateway result dict, so the capture cannot be placed there.
+    ``hermes-preflight`` rejects any anchor that is not ``True``; that is where the loud
+    failure belongs, not in the install gate.
+    """
+    capabilities, locations, error = detect._detect_layout_capabilities(
+        {"gateway/run_turn_runner.py": "class TurnRunner:\n    pass\n"},
+        "",
+        "cron/scheduler.py",
+    )
+
+    assert capabilities["provider_usage"] is False
+    assert locations["provider_usage"] == ()
+    assert "provider_usage" not in (error or "")
+
+
+def test_a_moved_result_dict_loses_the_capture_the_anchor_declares():
+    drifted = SCOPED_SOURCE.replace(
+        '"provider": getattr(agent, "provider", None) if agent else None,',
+        '"provider": "unknown",',
+        1,
+    )
+
+    assert SCOPED_MARKER_BEGIN not in apply_provider_route_patch(drifted)
     assert "provider_usage" in patcher.DECOMPOSED_LAYOUT_MARKERS
+
