@@ -5,6 +5,11 @@ import ast
 import re
 
 
+# LOCAL PATCH (PATCH-038): the scoped-usage capture is a declared decomposed anchor, so its
+# markers need one name instead of being formatted inline in the block renderer.
+PROVIDER_SCOPED_USAGE_BEGIN = "# HERMES_FEISHU_CARD_PROVIDER_SCOPED_USAGE_BEGIN"
+PROVIDER_SCOPED_USAGE_END = "# HERMES_FEISHU_CARD_PROVIDER_SCOPED_USAGE_END"
+
 _OLD_FUNCTIONS = {"run_sync", "_run_agent_inner"}
 _V0230_FUNCTION = "_run_sync_scoped"
 _V0230_CLASS = "TurnRunner"
@@ -28,7 +33,7 @@ _RESOLVED_MODEL_EXPR = ast.dump(
 def _block(indent: str, newline: str, mode: str) -> str:
     if mode == "SCOPED_USAGE":
         return newline.join([
-            f"{indent}# HERMES_FEISHU_CARD_PROVIDER_SCOPED_USAGE_BEGIN",
+            f"{indent}{PROVIDER_SCOPED_USAGE_BEGIN}",
             f"{indent}_hfc_route = None",
             f"{indent}try:",
             f"{indent}    from hermes_feishu_card.hook_runtime import effective_response_route as _hfc_effective_route",
@@ -40,7 +45,7 @@ def _block(indent: str, newline: str, mode: str) -> str:
             f"{indent}else:",
             f'{indent}    usage["model"] = str(usage["model"] or "Unknown").split("/", 1)[-1] or "Unknown"',
             f'{indent}    usage["provider"] = ""',
-            f"{indent}# HERMES_FEISHU_CARD_PROVIDER_SCOPED_USAGE_END",
+            f"{indent}{PROVIDER_SCOPED_USAGE_END}",
             "",
         ])
     target, agent = ("usage[\"model\"]", "agent") if mode == "USAGE" else ("_resolved_model", "_agent")

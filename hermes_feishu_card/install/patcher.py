@@ -10,6 +10,8 @@ from .source_layout import (
     DECOMPOSED_TARGETS as DECOMPOSED_TARGETS,
 )
 from . import admission_extraction, stop_cancellation, rate_scope
+# LOCAL PATCH (PATCH-038): the provider-usage capture is a declared decomposed anchor.
+from .provider_route import PROVIDER_SCOPED_USAGE_BEGIN
 
 # Rendering compatibility is independent of package metadata/local build suffixes.
 # Bump this together with the pinned rendered digests whenever hook bytes change.
@@ -4606,6 +4608,10 @@ DECOMPOSED_LAYOUT_MARKERS = {
     "answer_delta_callback": ANSWER_DELTA_PATCH_BEGIN,
     "thinking_delta_callback": THINKING_DELTA_PATCH_BEGIN,
     "status_callback": STATUS_PATCH_BEGIN,
+    # LOCAL PATCH (PATCH-038): the footer channel label rides on the provider capture inside
+    # the gateway result dict. Declared here, a moved result construction shows up as a false
+    # anchor for doctor/hermes-preflight instead of a silent custom/ fallback footer.
+    "provider_usage": PROVIDER_SCOPED_USAGE_BEGIN,
     "clarify_callback": CLARIFY_PATCH_BEGIN,
     "approval_callback": APPROVAL_PATCH_BEGIN,
     "command_card": COMMAND_CARD_PATCH_BEGIN,
