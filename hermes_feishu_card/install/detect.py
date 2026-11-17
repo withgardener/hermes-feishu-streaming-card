@@ -1029,7 +1029,11 @@ def _detect_layout_capabilities(sources, cron_contents, cron_target, peer_source
     capabilities = {key: bool(value) for key, value in locations.items()}
     # Status remains optional exactly as on the legacy layout. All other
     # decomposed delivery/interaction seams are required to preserve features.
-    missing = [key for key in _LAYOUT_MARKERS if key != "status_callback" and not capabilities[key]]
+    # LOCAL PATCH (PATCH-038): provider_usage stays a reported capability (hermes-preflight
+    # rejects any anchor that is not True) but never a hard layout gate — a minimal source set
+    # has no result dict to capture.
+    missing = [key for key in _LAYOUT_MARKERS
+               if key not in {"status_callback", "provider_usage"} and not capabilities[key]]
     if missing:
         errors.append("missing decomposed anchors: " + ", ".join(missing))
     return capabilities, {key: tuple(value) for key, value in locations.items()}, "; ".join(errors) or "supported"

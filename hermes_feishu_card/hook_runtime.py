@@ -12818,24 +12818,56 @@ def _completion_route(local_vars: dict[str, Any]) -> tuple[str, str]:
     return display_model, ""
 
 
+def _hfc_named_channel(provider: str, identity: Any) -> str:
+    """LOCAL PATCH (PATCH-002/038): the named channel a ``base:channel`` identity carries.
+
+    Only an explicit ``base:channel`` identity may add a channel label: the base has to be
+    this turn's runtime provider and the suffix becomes the label. Anything else returns "".
+    """
+    base = provider.split(":", 1)[0].strip() if isinstance(provider, str) else provider
+    label = _hfc_channel_label(base, identity)
+    if not isinstance(label, str):
+        return ""
+    label = label.strip()
+    if not label or label.casefold() == str(base or "").strip().casefold():
+        return ""
+    return label
+
+
 def effective_response_route(agent: Any) -> tuple[str, str] | None:
     """Return one coherent model/provider pair from the actual turn route."""
     from .turn_metrics import metric_label
 
     route = getattr(agent, "_provider_fallback_route", None)
     fallback_active = getattr(agent, "_provider_fallback_active", False) is True
+    channel = ""
     if isinstance(route, (tuple, list)) and len(route) == 2:
         model, provider = route
+        # LOCAL PATCH (PATCH-002/038): a fallback entry stores ``base:channel`` itself.
+        channel = _hfc_named_channel(provider, provider)
     elif fallback_active:
         return None
     else:
         model, provider = getattr(agent, "model", None), getattr(agent, "provider", None)
+        # LOCAL PATCH (PATCH-002): the Gateway normalises ``custom:okhema`` down to the
+        # ``custom`` bucket and keeps the pre-normalisation identity in requested_provider.
+        channel = _hfc_named_channel(provider, getattr(agent, "requested_provider", None))
     if type(model) is not str or type(provider) is not str:
         return None
     model, provider = model.strip(), provider.strip()
     if not model or not provider:
         return None
-    if not metric_label(model) or not metric_label(provider) or "/" in provider:
+    if not metric_label(model):
+        return None
+    if channel:
+        # The channel identity is this turn's own route, so the model's leading segment is a
+        # model family (CODEX/…), not a provider claim: qualify the model and leave the
+        # provider empty, which is exactly what the 5.0.13 footer rendered.
+        if not metric_label(channel):
+            return None
+        label = model if model.startswith(channel + "/") else f"{channel}/{model}"
+        return label, ""
+    if not metric_label(provider) or "/" in provider:
         return None
     if "/" in model:
         prefix = model.split("/", 1)[0].strip()
