@@ -4,19 +4,22 @@ The user's spec, in order: the title must show whether the agent is still workin
 without hiding the session name; the tool running right now belongs in the CONTENT area where
 there is room for it, tagged with which call it is (#N) and how long it has run; the footer
 carries completion state, elapsed time and the tool count.
+
+LOCAL PATCH (PATCH-011/012): this deployment removes two of those surfaces — the content-area
+tool activity block (PATCH-012) and the footer's tool count (PATCH-011). The module is no longer
+skipped as a whole. Instead:
+
+* the cases whose subject survives (header state/identity/sub-title, footer state + elapsed
+  time, "an approval hides tool rows") run unmodified — they passed under the patched layout and
+  were only ever skipped by the blanket marker;
+* the two cases that assert a surviving surface plus one line about a removed one now assert the
+  patched contract for that line (no content tool row; footer without 「工具 #N」);
+* the cases whose whole subject is the removed row are listed by exact node id in
+  `tests/conftest.py::LAYOUT_DIVERGENCE`, which is the only place a layout divergence may be
+  declared. Their replacement coverage is `hfc-patch-behavior-probe.py` (PATCH-012: no tool row
+  in the body) and the footer cases here.
 """
 from __future__ import annotations
-
-import pytest
-
-# LOCAL PATCH (PATCH-011/012): this module is the upstream contract for the two
-# surfaces this deployment deliberately removes — the content-area tool activity
-# block (PATCH-012) and the footer tool count (PATCH-011). Every case here asserts
-# one of those two, so the module is skipped instead of rewritten; the patched
-# behaviour is covered by `hfc-patch-behavior-probe.py` and the footer replay.
-pytestmark = pytest.mark.skip(
-    reason="PATCH-012 hides the content tool block and PATCH-011 the footer tool count",
-)
 
 from hermes_feishu_card.events import SidecarEvent
 from hermes_feishu_card.render import render_card
@@ -93,9 +96,10 @@ def test_header_action_row_names_the_work_and_stays_within_the_cap():
     assert len(subtitle) <= 100
     assert long_command not in subtitle  # the 200-char command is never carried whole
     assert "x" * 20 not in title
-    # ...and the target is not lost either: the content-area row carries the same line.
-    row = _elements(card, "tool_activity_0")[0]
-    assert "pytest" in row["content"]
+    # LOCAL PATCH (PATCH-012): the content-area tool row this deployment removes would have
+    # repeated the same line. The target therefore has to survive in the header sub-title alone —
+    # assert that it does (above) AND that no tool row leaks back into the body.
+    assert _elements(card, "tool_activity_") == []
 
 
 def test_content_tool_row_carries_a_long_command_whole_even_though_the_header_caps_it():
@@ -296,16 +300,20 @@ def test_footer_reports_state_elapsed_time_and_tool_count():
     session.apply(_tool_event(tool_id="t1", name="terminal"))
     running = render_card(session)["body"]["elements"][-1]["content"]
     assert "<text_tag color='blue'>执行中</text_tag>" in running
-    assert "工具 #1" in running
+    # LOCAL PATCH (PATCH-011): the footer keeps state + elapsed time but drops the tool count
+    # (the header title still carries 「工具 #N」 — see test_header_carries_elapsed_time_and_tool_count).
+    assert "工具 #" not in running
 
     session.status = "completed"
     session.duration = 8.0
     session.answer_text = "答案"
     completed = render_card(session)["body"]["elements"][-1]["content"]
-    # Maintainer note (contract change): the count now leads the elapsed time and carries a hash,
-    # per the user's request (was "已完成 · 8s · … · 工具 1").
-    assert completed.startswith("<text_tag color='green'>已完成</text_tag> · 工具 #1 · 8s")
-    assert "工具 #1" in completed
+    # Upstream put the count first ("已完成 · 工具 #1 · 8s"); the local footer keeps the state
+    # pill and the elapsed time, in that order, and no count.
+    assert completed.startswith("<text_tag color='green'>已完成</text_tag> · 8s")
+    assert "工具 #" not in completed
+    # The count is not lost, it moved: the header title still reports it.
+    assert "工具 #1" in render_card(session)["header"]["title"]["content"]
 
 
 def test_footer_elapsed_time_grows_with_the_session(monkeypatch):

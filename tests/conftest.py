@@ -4,10 +4,13 @@
 Every id below asserts the STOCK HFC card layout. The local patches in
 `LOCAL-PATCHES.md` deliberately replace that layout for this deployment:
 PATCH-011 (no tool count in the footer), PATCH-012 (no content-area tool
-activity row), PATCH-013/015 (bare interaction titles), PATCH-024 (restart and
-heartbeat notices as plain text) and PATCH-040a (one thinking line in the body).
+activity row), PATCH-013/015 (bare interaction titles), PATCH-024 (system
+notices — restart completion, the ⏳ family, concise background completions —
+as cards instead of the upstream plain text) and PATCH-040a (one thinking line
+in the body). PATCH-024's replacement behaviour has its own local gate:
+`tests/unit/test_patch_024_notice_cards.py`.
 
-Evidence, per id: 103 of the 104 fail identically on the previous production
+Evidence, per id: they fail identically on the previous production
 patch branch (HFC 5.0.13 + local patches, commit 2791cc8) AND pass on the
 pristine v5.0.25 tag tree, so the divergence is the local layout, not this
 upgrade. The one exception is test_tool_activity_mode's summary-mode case, a
@@ -23,7 +26,10 @@ with the same text on the accepted 5.0.13 tree, so it is the accepted local
 behaviour, not a 5.0.25 regression.
 
 The list is exact node ids -- never a file-, module- or prefix-wide skip -- so
-an upstream rename simply stops matching and the test runs again.
+an upstream rename simply stops matching and the test runs again. The last six
+entries replace the module-wide `pytestmark` skip that
+`tests/unit/test_card_layout_state_and_tools.py` used to carry; that module now
+runs its seven surviving cases.
 """
 from __future__ import annotations
 
@@ -228,6 +234,19 @@ LAYOUT_DIVERGENCE: dict[str, str] = {
     'tests/unit/test_timeline_active_visibility.py::test_terminal_compaction_keeps_old_interrupted_body_tools_in_the_panel[failed]': 'PATCH-012 hides the content-area tool activity row in every state',
     # PATCH-012 hides the content-area tool activity row in every state (new 5.0.25 summary-mode test; this deployment uses the default full mode)
     'tests/unit/test_tool_activity_mode.py::test_summary_keeps_only_generic_progress': 'PATCH-012 hides the content-area tool activity row in every state (new 5.0.25 summary-mode test; this deployment uses the default full mode)',
+    # PATCH-012 removes the content tool row: these are the six cases of
+    # test_card_layout_state_and_tools.py whose WHOLE subject is that row. Each one was measured
+    # under the patched layout (it fails on the row lookup, not on anything else) and passes on the
+    # pristine v5.0.25 tag. The remaining seven cases of that module run unmodified: five passed
+    # under the patched layout as-is, and two assert the patched contract directly (no content tool
+    # row; footer without 「工具 #N」). Measured evidence: 13/13 pass on pristine, 5 pass + 2 adapted
+    # pass + 6 exact skips on the candidate.
+    'tests/unit/test_card_layout_state_and_tools.py::test_content_tool_row_carries_a_long_command_whole_even_though_the_header_caps_it': "PATCH-012 removes the content tool row — this case's subject is that row's tool-detail budget (the long command kept whole), which no longer renders",
+    'tests/unit/test_card_layout_state_and_tools.py::test_tool_row_shows_state_name_ordinal_and_elapsed_time': "PATCH-012 removes the content tool row — this case's subject is the row's tag/status pill/name/#N/detail composition",
+    'tests/unit/test_card_layout_state_and_tools.py::test_tool_ordinal_counts_each_call_and_survives_status_updates': "PATCH-012 removes the content tool rows — the subject is one rendered row per call in start order (the session counters it also checks stay covered by the header's 「工具 #N」 case)",
+    'tests/unit/test_card_layout_state_and_tools.py::test_finished_card_keeps_one_tool_row_as_evidence_of_what_ran': "PATCH-012 removes the content tool row — the subject is the single row a finished card keeps as evidence",
+    'tests/unit/test_card_layout_state_and_tools.py::test_verb_only_tool_line_is_dropped_from_the_row': "PATCH-012 removes the content tool row — the subject is which phrases the row keeps or drops",
+    'tests/unit/test_card_layout_state_and_tools.py::test_failed_tool_is_tagged_red': "PATCH-012 removes the content tool row — the subject is the row's red 失败 status tag",
 }
 
 
