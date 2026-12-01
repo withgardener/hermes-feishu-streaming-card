@@ -32,7 +32,8 @@ uses, and the recall scheduler is captured — nothing here can reach a live sid
 """
 from __future__ import annotations
 
-from types import SimpleNamespace
+import sys
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -40,6 +41,23 @@ from hermes_feishu_card import hook_runtime, notice_producers
 from hermes_feishu_card import render as render_module
 from hermes_feishu_card.events import SidecarEvent
 from hermes_feishu_card.session import CardSession
+
+# HFC 5.0.32 carries Hermes v0.23.4's notice-ownership contract: a classified notice only
+# becomes a card when a KNOWN producer sent it (``notice_producers.adapter_card_notice_source``
+# matches the caller frame's module and function). The tests therefore send through a shim that
+# stands in the real producer's frame, exactly as the gateway does.
+_PRODUCER_FRAMES = {
+    "heartbeat": ("gateway.run_turn_progress", "_send_status_text"),
+    "gateway-restart": ("gateway.run_notifications_restart", "_deliver_restart_notification"),
+    "background-process": ("gateway.run_notifications", "_send_watcher_message"),
+}
+_PRODUCER_SHIM = '''
+async def {name}(adapter, chat_id, content, metadata=None, platform_name=None,
+                 thread_id=None, message_text=None, source=None):
+    """{doc}: one send through the wrapped adapter, exactly as the gateway does."""
+    return await _hfc_send(adapter, chat_id, content, metadata=metadata)
+'''
+_PATCHER = None
 
 HEARTBEAT_1 = "⏳ Working — 12s · running: terminal"
 HEARTBEAT_2 = "⏳ Working — 26s · running: read_file"
@@ -169,9 +187,44 @@ def _rendered_card(payload: dict, *, session: CardSession | None = None) -> dict
     return render_module.render_card(session)
 
 
-async def _send(adapter, text: str):
-    return await hook_runtime._hfc_send_with_native_command_result_card(
-        adapter, "oc_test", text
+def _KIND_BY_TEXT(text: str) -> str | None:
+    """The notice kind the runtime classifies this pinned line as."""
+    notice = hook_runtime._hfc_classify_system_notice(text)
+    return notice["notice_kind"] if notice else None
+
+
+async def _send(adapter, text: str, *, kind: str | None = None):
+    """Send one system line through the producer frame the gateway would use.
+
+    Without a producer frame HFC 5.0.32's ownership gate (Hermes v0.23.4) downgrades the
+    line to plain text — that contract is upstream's and is exercised by
+    ``test_unowned_heartbeat_text_stays_plain``.
+    """
+    global _PATCHER
+    frame = _PRODUCER_FRAMES.get(kind or "")
+    if frame is None:
+        return await hook_runtime._hfc_send_with_native_command_result_card(
+            adapter, "oc_test", text
+        )
+    module_name, name = frame
+    package, _sep, _tail = module_name.partition(".")
+    root = sys.modules.get(package)
+    if root is None:
+        root = ModuleType(package)
+        sys.modules[package] = root
+    module = ModuleType(module_name)
+    module.__dict__["__package__"] = package
+    sys.modules[module_name] = module
+    if _PATCHER is not None:
+        _PATCHER.setitem(sys.modules, module_name, module)
+        _PATCHER.setattr(root, _tail, module, raising=False)
+    module.__dict__["_hfc_send"] = hook_runtime._hfc_send_with_native_command_result_card
+    exec(compile(_PRODUCER_SHIM.format(name=name, doc=module_name), "<producer>", "exec"),
+         module.__dict__)
+    producer = module.__dict__[name]
+    return await producer(
+        adapter, "oc_test", text, metadata=None,
+        platform_name="feishu", thread_id="", message_text=text, source=None,
     )
 
 
@@ -185,8 +238,8 @@ async def test_heartbeat_becomes_one_standalone_card_per_anchor(gate):
     wiring = gate()
     try:
         adapter = _Adapter()
-        first = await _send(adapter, HEARTBEAT_1)
-        second = await _send(adapter, HEARTBEAT_2)
+        first = await _send(adapter, HEARTBEAT_1, kind="heartbeat")
+        second = await _send(adapter, HEARTBEAT_2, kind="heartbeat")
 
         assert first.success is True and second.success is True
         assert adapter.sent == [], "the heartbeat must never take the plain-text path"
@@ -218,7 +271,7 @@ async def test_heartbeat_becomes_one_standalone_card_per_anchor(gate):
 async def test_heartbeat_family_is_classified_the_same_way(gate, text):
     wiring = gate()
     try:
-        result = await _send(_Adapter(), text)
+        result = await _send(_Adapter(), text, kind=_KIND_BY_TEXT(text))
         assert result.success is True
         assert wiring.sidecar.payloads[0]["data"]["title"] == "运行中"
     finally:
@@ -231,7 +284,7 @@ async def test_restart_completion_rides_the_turn_card_and_never_sends_english_te
     try:
         session = _open_turn_card()
         adapter = _Adapter()
-        result = await _send(adapter, RESTARTED)
+        result = await _send(adapter, RESTARTED, kind="gateway-restart")
 
         assert result.success is True
         assert adapter.sent == [], "the English restart line must not be sent as text"
@@ -255,7 +308,7 @@ async def test_restart_line_variants_share_the_one_card(gate, text):
     """The bare ♻ form, the ♻️ form and the home-channel online line are one card."""
     wiring = gate(turn_card=True)
     try:
-        result = await _send(_Adapter(), text)
+        result = await _send(_Adapter(), text, kind=_KIND_BY_TEXT(text))
         assert result.success is True
         payload = wiring.sidecar.payloads[0]
         assert payload["data"]["title"] == "Gateway 重启完成"
@@ -269,7 +322,7 @@ async def test_restart_completion_without_a_turn_card_becomes_a_standalone_green
     wiring = gate(turn_card=False)
     try:
         adapter = _Adapter()
-        result = await _send(adapter, RESTARTED)
+        result = await _send(adapter, RESTARTED, kind="gateway-restart")
 
         assert result.success is True
         assert adapter.sent == []
@@ -292,7 +345,7 @@ async def test_restart_wait_notice_stays_the_orange_warning_card(gate):
     try:
         session = _open_turn_card()
         adapter = _Adapter()
-        result = await _send(adapter, RESTART_WAIT)
+        result = await _send(adapter, RESTART_WAIT, kind="gateway-restart")
 
         assert result.success is True
         assert adapter.sent == []
@@ -326,7 +379,7 @@ async def test_concise_background_completion_is_its_own_card(
     wiring = gate()
     try:
         adapter = _Adapter()
-        result = await _send(adapter, text)
+        result = await _send(adapter, text, kind="background-process")
 
         assert result.success is True
         assert adapter.sent == []
@@ -351,8 +404,8 @@ async def test_concise_background_completion_is_its_own_card(
 async def test_two_runs_of_the_same_command_do_not_share_a_card(gate):
     wiring = gate()
     try:
-        await _send(_Adapter(), CONCISE_OK)
-        await _send(_Adapter(), CONCISE_OK)
+        await _send(_Adapter(), CONCISE_OK, kind="background-process")
+        await _send(_Adapter(), CONCISE_OK, kind="background-process")
         ((_, first), (_, second)) = (
             (wiring.sidecar.payloads[0], wiring.sidecar.payloads[1]),
             (wiring.sidecar.payloads[2], wiring.sidecar.payloads[3]),
@@ -476,7 +529,7 @@ async def test_card_path_failure_falls_back_to_the_native_text(gate):
     wiring = gate(card_allowed=False)
     try:
         adapter = _Adapter()
-        result = await _send(adapter, RESTARTED)
+        result = await _send(adapter, RESTARTED, kind="gateway-restart")
 
         assert result.success is True
         assert wiring.sidecar.payloads == [], "no card may be posted to a native chat"
@@ -490,7 +543,7 @@ async def test_unreachable_sidecar_is_reported_as_uncertain_not_dropped(gate):
     wiring = gate(down=True)
     try:
         adapter = _Adapter()
-        result = await _send(adapter, HEARTBEAT_1)
+        result = await _send(adapter, HEARTBEAT_1, kind="heartbeat")
 
         assert result.success is True
         assert len(adapter.sent) == 1
