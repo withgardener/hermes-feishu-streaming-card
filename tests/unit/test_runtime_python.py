@@ -185,7 +185,7 @@ def test_real_pm_reads_a_facts_file_without_a_venv_row_as_no_selection(tmp_path,
     (tmp_path / ".hermes" / "config.yaml").write_text("")
     checkout = tmp_path / "checkout"
     checkout.mkdir()
-    (checkout / "pm").symlink_to(root / "pm", target_is_directory=True)
+    _link_pm(root, checkout)
     facts = tmp_path / ".hermes" / "installs" / _install_key(checkout) / "facts.json"
     facts.parent.mkdir(parents=True)
     facts.write_text(json.dumps({"schema": 1, "packages": {"venv": {}}}))
@@ -196,6 +196,19 @@ def test_real_pm_reads_a_facts_file_without_a_venv_row_as_no_selection(tmp_path,
     facts.unlink()
     assert runtime_python.pm_managed_runtime_python(checkout) is None
     assert cli._detect_hermes_runtime_python(checkout) == legacy
+
+
+def _link_pm(root: Path, checkout: Path) -> None:
+    """Give the synthetic checkout the real ``pm`` package and the one module it imports.
+
+    Hermes v0.23.4's ``pm/environments.py`` is deliberately stdlib-only plus
+    ``hermes_constants`` (environment selection must work before any dependency is
+    importable), so a checkout that symlinks only ``pm`` is not importable at all.
+    """
+    (checkout / "pm").symlink_to(root / "pm", target_is_directory=True)
+    constants = root / "hermes_constants.py"
+    if constants.is_file():
+        (checkout / "hermes_constants.py").symlink_to(constants)
 
 
 def _install_key(root: Path) -> str:
@@ -216,7 +229,7 @@ def test_real_pm_managed_tree_selects_the_committed_environment(tmp_path, monkey
     (tmp_path / ".hermes" / "config.yaml").write_text("")
     checkout = tmp_path / "checkout"
     checkout.mkdir()
-    (checkout / "pm").symlink_to(root / "pm", target_is_directory=True)
+    _link_pm(root, checkout)
     generations = tmp_path / ".hermes" / "installs" / _install_key(checkout) / "environments"
     environment = generations / "gen1" / "venv"
     python = environment / "bin" / "python"
