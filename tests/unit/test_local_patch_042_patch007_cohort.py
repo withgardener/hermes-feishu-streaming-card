@@ -23,11 +23,16 @@ pins the checkout, runs this file together with the PATCH-043 suite, and exits
 non-zero on any skip, error or failure. Ambiguity is never resolved by guessing;
 the skip names every candidate it saw.
 
-The two digests are measured against the v0.23.4 candidate tree, which is built
-by a separate job. Until that tree exists the constants are empty on purpose
-(``local_cohort_pending()``), the runtime path deliberately returns None (still
-fail-closed, never guessed), and the byte-measuring tests below skip with the
-reason recorded instead of asserting a fabricated hash.
+The two digests are measured against the v0.23.4 candidate tree (branch
+``hfc-integration-v0.23.4-hfc5.0.32-prod``): the clean form is the owner-removed
+bytes (the candidate file itself before its first render), the rendered form is
+the whole-file sha256 of the HFC 5.0.32 ``decomposed_ownership.render`` output.
+The candidate is a checkout, not an install, so it carries no
+``.hermes_feishu_card.bak`` set and no hook markers; the rendered half of the
+contract is therefore exercised by rendering the pinned originals in memory and
+materialising that install-shaped tree under ``tmp_path``. When the subject tree
+does carry an install, the same assertions are also made against its on-disk
+bytes.
 """
 from __future__ import annotations
 
@@ -40,6 +45,10 @@ import pytest
 
 from hermes_feishu_card import admission_topology_0226 as topology
 from hermes_feishu_card.install import decomposed_ownership
+from hermes_feishu_card.install.source_layout import (
+    DECOMPOSED_PEER_SOURCES,
+    read_peer_contract_sources,
+)
 from gate_targets import carries_pinned_tag, candidates, named, siblings
 
 ENV = "HFC_PATCH042_HERMES_ROOT"
@@ -47,21 +56,16 @@ TAG = "v0.23.4"
 TARGET = "gateway/run_turn_runner.py"
 MODULE = "gateway.run_turn_runner"
 BAK = TARGET + ".hermes_feishu_card.bak"
+HOOK_MARKER = b"HERMES_FEISHU_CARD_"
 PENDING = topology.local_cohort_pending()
-PENDING_REASON = (
-    "PATCH-042 cohort digests are not measured yet: "
-    + ", ".join(PENDING)
-    + f" -- recompute against the {TAG} candidate tree ("
-    + "hermes_feishu_card/admission_topology_0226.py, LOCAL_SOURCE_HASHES_0234 / "
-    + "LOCAL_EXPECTED_RENDERED_HASHES_0234)"
-)
-requires_measured = pytest.mark.skipif(bool(PENDING), reason=PENDING_REASON)
 
-# The documented patch, verbatim. Kept here so a drift in either side fails.
+# The documented patch, verbatim (the v0.23.4 variant: upstream already projects
+# input_tokens/output_tokens, so only the fields it does not provide are added).
+# Kept here so a drift in either side fails.
 PATCH_LINES = (
-    "        # PATCH-007: expose cumulative token fields and rolling history for the Feishu cache-rate footer.\n"
-    '        usage["input_tokens"] = getattr(agent, "session_input_tokens", 0)\n'
-    '        usage["output_tokens"] = getattr(agent, "session_output_tokens", 0)\n'
+    "        # PATCH-007: cache fields + rolling per-call history for the Feishu card's cache-rate footer.\n"
+    "        # v0.23.4 upstream already projects input_tokens/output_tokens (prompt/completion semantics),\n"
+    "        # so only the fields it does not provide are added here.\n"
     '        usage["cache_read_tokens"] = getattr(agent, "session_cache_read_tokens", 0)\n'
     '        usage["cache_write_tokens"] = getattr(agent, "session_cache_write_tokens", 0)\n'
     '        usage["prompt_tokens"] = getattr(agent, "session_prompt_tokens", 0)\n'
@@ -69,6 +73,65 @@ PATCH_LINES = (
     "            [int(prompt), int(cache)] for prompt, cache in (getattr(agent, \"_api_cache_history\", None) or ())\n"
     "        ]\n"
 )
+PATCH_BYTES = PATCH_LINES.encode()
+
+
+def _tag_bytes(root: Path, name: str) -> bytes:
+    return subprocess.check_output(["git", "-C", str(root), "show", f"{TAG}:{name}"])
+
+
+def _target_is_rendered(root: Path) -> bool:
+    return HOOK_MARKER in (root / TARGET).read_bytes()
+
+
+def _clean_local(root: Path) -> bytes:
+    """The documented local original: the pre-install file, else the install backup."""
+    if _target_is_rendered(root):
+        return (root / BAK).read_bytes()
+    return (root / TARGET).read_bytes()
+
+
+def _clean_set(root: Path) -> dict[str, bytes]:
+    """The pinned clean originals of the whole closure, local variant included."""
+    originals = {name: _tag_bytes(root, name) for name in topology.EXPECTED_RENDERED_HASHES_0234}
+    originals[TARGET] = _clean_local(root)
+    return originals
+
+
+def _render(originals: dict[str, bytes], root: Path) -> dict[str, bytes]:
+    """The installer's own render path, peers included (they anchor base.py)."""
+    return decomposed_ownership.render(
+        originals, peer_sources=read_peer_contract_sources(root),
+    )
+
+
+def _installed_tree(destination: Path, root: Path, originals: dict[str, bytes]) -> Path:
+    """Materialise the install-shaped tree (rendered files + clean backups).
+
+    The read-only contract peers are copied too: base.py's patch locations are
+    anchored by them, so an install-shaped tree without them is not inspectable.
+    """
+    destination.mkdir(parents=True, exist_ok=True)
+    rendered = _render(originals, root)
+    for name, clean in originals.items():
+        path = destination / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(rendered[name])
+        (destination / (name + ".hermes_feishu_card.bak")).write_bytes(clean)
+    # The rest of the closure is unmanaged and carried through unrendered.
+    for module in topology.SOURCE_HASHES_0234:
+        relative = module.replace(".", "/") + ".py"
+        if relative not in originals:
+            path = destination / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(_tag_bytes(root, relative))
+    for name in DECOMPOSED_PEER_SOURCES:
+        source = root / name
+        if source.is_file():
+            peer = destination / name
+            peer.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, peer)
+    return destination
 
 
 def _named() -> list[Path]:
@@ -76,7 +139,7 @@ def _named() -> list[Path]:
 
 
 def _siblings() -> list[Path]:
-    """This repo's siblings that carry the pinned target, minus production."""
+    """This repo's siblings that carry PATCH-007, minus production."""
     return siblings(__file__, _has_patch_carrier)
 
 
@@ -86,8 +149,21 @@ def _candidates() -> list[Path]:
 
 
 def _has_patch_carrier(root: Path) -> bool:
-    """Cheap structural test: the pinned target and its PATCH-007 original."""
-    if not (root / TARGET).is_file() or not (root / BAK).is_file():
+    """Cheap structural test: the pinned target really carries the documented block.
+
+    PATCH-007 sits outside every owned marker, so the block is present in both
+    the clean and the rendered state. A stock v0.23.4 tree, a checkout without
+    the patch, or an unrelated branch does not qualify.
+    """
+    if not (root / TARGET).is_file():
+        return False
+    try:
+        data = (root / TARGET).read_bytes()
+        if PATCH_BYTES not in data and (root / BAK).is_file():
+            data = (root / BAK).read_bytes()
+    except OSError:
+        return False
+    if PATCH_BYTES not in data:
         return False
     return carries_pinned_tag(root)
 
@@ -128,7 +204,7 @@ def _root() -> Path:
 
 
 def _closure_tree(destination: Path, root: Path) -> Path:
-    """Copy just the closure files (plus the .bak set) so controls stay cheap."""
+    """Copy just the closure files (plus any .bak set) so controls stay cheap."""
     destination.mkdir(parents=True, exist_ok=True)
     for module in topology.SOURCE_HASHES_0234:
         relative = module.replace(".", "/") + ".py"
@@ -156,88 +232,64 @@ def test_local_cohort_differs_from_upstream_in_exactly_one_file():
     }
     assert changed_clean == {MODULE}
     assert changed_rendered == {TARGET}
+    assert not PENDING, f"unmeasured cohort entries: {PENDING}"
 
 
-def test_pending_digests_keep_the_runtime_fail_closed():
-    """An unmeasured cohort must never admit anything: empty digests are rejected."""
-    if not PENDING:
-        pytest.skip("cohort digests are measured; the pending guard is inert")
-    assert PENDING == (MODULE, TARGET)
-    # Both forms are still named in full -- the closure shape is what fails closed.
-    assert set(topology.LOCAL_SOURCE_HASHES_0234) == set(topology.SOURCE_HASHES_0234)
-    assert set(topology.LOCAL_EXPECTED_RENDERED_HASHES_0234) == set(
-        topology.EXPECTED_RENDERED_HASHES_0234
+def test_an_unmeasured_digest_still_refuses_the_tree(tmp_path, monkeypatch):
+    """An emptied digest is a fail-closed state, never a wildcard."""
+    root = _root()
+    tree = _closure_tree(tmp_path / "pending", root)
+    monkeypatch.setattr(
+        topology, "LOCAL_SOURCE_HASHES_0234",
+        {**topology.LOCAL_SOURCE_HASHES_0234, MODULE: ""},
     )
+    assert topology.local_cohort_pending() == (MODULE,)
+    assert topology.source_bytes_0234(tree) is None
 
 
-@requires_measured
 def test_clean_bytes_are_the_tag_plus_the_documented_lines():
     root = _root()
-    tag_bytes = subprocess.check_output(
-        ["git", "-C", str(root), "show", TAG + ":" + TARGET]
-    )
-    local_bytes = (root / BAK).read_bytes()
+    tag_bytes = _tag_bytes(root, TARGET)
+    local_bytes = _clean_local(root)
     # The only difference is the documented block, inserted after the usage dict.
     assert local_bytes != tag_bytes
-    assert PATCH_LINES.encode() in local_bytes
-    assert local_bytes.replace(PATCH_LINES.encode(), b"") == tag_bytes
+    assert PATCH_BYTES in local_bytes
+    assert local_bytes.replace(PATCH_BYTES, b"") == tag_bytes
     assert sha256(local_bytes).hexdigest() == topology.LOCAL_SOURCE_HASHES_0234[MODULE]
 
 
-@requires_measured
 def test_rendered_bytes_are_the_published_render_of_those_originals():
     root = _root()
-    targets = sorted(
-        path.relative_to(root).as_posix().removesuffix(".hermes_feishu_card.bak")
-        for path in root.rglob("*.hermes_feishu_card.bak")
-        if not any(part.startswith(".") for part in path.relative_to(root).parts)
-    )
-    targets = [
-        name for name in targets
-        if (root / name).is_file() and name in topology.EXPECTED_RENDERED_HASHES_0234
-    ]
-    assert TARGET in targets
-    originals = {name: (root / (name + ".hermes_feishu_card.bak")).read_bytes() for name in targets}
-    rendered = decomposed_ownership.render(originals)
-    assert rendered[TARGET] == (root / TARGET).read_bytes()
+    originals = _clean_set(root)
+    rendered = _render(originals, root)
     assert sha256(rendered[TARGET]).hexdigest() == (
         topology.LOCAL_EXPECTED_RENDERED_HASHES_0234[TARGET]
     )
+    # The install is reversible: owned removal reproduces the documented original.
+    assert decomposed_ownership._remove_target(TARGET, rendered[TARGET]) == originals[TARGET]
+    if _target_is_rendered(root):
+        assert rendered[TARGET] == (root / TARGET).read_bytes()
 
 
-@requires_measured
 def test_upstream_pair_is_still_accepted(tmp_path):
     """A stock v0.23.4 tree must keep passing through the original cohort."""
     root = _root()
-    tree = tmp_path / "upstream"
-    tree.mkdir()
-    targets = sorted(topology.EXPECTED_RENDERED_HASHES_0234)
-    originals = {}
-    for name in targets:
-        originals[name] = subprocess.check_output(
-            ["git", "-C", str(root), "show", TAG + ":" + name]
-        )
-    rendered = decomposed_ownership.render(originals)
-    for module in topology.SOURCE_HASHES_0234:
-        relative = module.replace(".", "/") + ".py"
-        (tree / relative).parent.mkdir(parents=True, exist_ok=True)
-        data = rendered.get(relative) or subprocess.check_output(
-            ["git", "-C", str(root), "show", TAG + ":" + relative]
-        )
-        (tree / relative).write_bytes(data)
-    for name, data in originals.items():
-        (tree / (name + ".hermes_feishu_card.bak")).write_bytes(data)
+    upstream = {name: _tag_bytes(root, name) for name in topology.EXPECTED_RENDERED_HASHES_0234}
+    tree = _installed_tree(tmp_path / "upstream", root, upstream)
     assert topology.source_bytes_0234(tree) is not None
 
 
-@requires_measured
-def test_local_pair_is_accepted(tmp_path):
+def test_local_pair_is_accepted_on_the_candidate_tree():
+    """The pre-install candidate is the clean local variant, and it is admitted."""
+    assert topology.source_bytes_0234(_root()) is not None
+
+
+def test_local_pair_is_accepted_after_the_install_render(tmp_path):
     root = _root()
-    tree = _closure_tree(tmp_path / "local", root)
+    tree = _installed_tree(tmp_path / "local", root, _clean_set(root))
     assert topology.source_bytes_0234(tree) is not None
 
 
-@requires_measured
 def test_extra_line_in_the_patched_file_fails_closed(tmp_path):
     """An edit that is neither pinned form must be refused, not absorbed."""
     root = _root()
@@ -247,7 +299,6 @@ def test_extra_line_in_the_patched_file_fails_closed(tmp_path):
     assert topology.source_bytes_0234(tree) is None
 
 
-@requires_measured
 def test_extra_line_in_another_closure_file_fails_closed(tmp_path):
     root = _root()
     tree = _closure_tree(tmp_path / "extra", root)
@@ -256,42 +307,46 @@ def test_extra_line_in_another_closure_file_fails_closed(tmp_path):
     assert topology.source_bytes_0234(tree) is None
 
 
-@requires_measured
-def test_every_target_is_the_published_render_of_the_backup_set():
+def test_extra_line_inside_the_install_render_fails_closed(tmp_path):
+    root = _root()
+    tree = _installed_tree(tmp_path / "stray-rendered", root, _clean_set(root))
+    path = tree / TARGET
+    path.write_bytes(path.read_bytes().replace(b"\n", b"\n# stray\n", 1))
+    assert topology.source_bytes_0234(tree) is None
+
+
+def test_every_target_is_the_published_render_of_the_backup_set(tmp_path):
     """The whole render set, not just run_turn_runner, must reproduce."""
     root = _root()
+    tree = _installed_tree(tmp_path / "whole", root, _clean_set(root))
     targets = sorted(topology.LOCAL_EXPECTED_RENDERED_HASHES_0234)
-    originals = {
-        name: (root / (name + ".hermes_feishu_card.bak")).read_bytes()
-        for name in targets
-    }
-    rendered = decomposed_ownership.render(originals)
-    assert sorted(rendered) == targets
+    assert sorted(path.relative_to(tree).as_posix().removesuffix(".hermes_feishu_card.bak")
+                  for path in tree.rglob("*.hermes_feishu_card.bak")) == targets
     for name in targets:
-        digest = sha256(rendered[name]).hexdigest()
+        digest = sha256((tree / name).read_bytes()).hexdigest()
         assert digest == topology.LOCAL_EXPECTED_RENDERED_HASHES_0234[name], name
-        assert sha256((root / name).read_bytes()).hexdigest() == digest, name
+    if _target_is_rendered(root):
+        for name in targets:
+            assert (tree / name).read_bytes() == (root / name).read_bytes(), name
 
 
-@requires_measured
 def test_dropped_patch_block_fails_closed(tmp_path):
     """A partially stripped local block is neither pinned form (not a clean drop)."""
     root = _root()
     tree = _closure_tree(tmp_path / "dropped", root)
     installed = tree / TARGET
     data = installed.read_bytes()
-    assert PATCH_LINES.encode() in data
+    assert PATCH_BYTES in data
     # Remove one self-contained line of the nine, not the whole block: the whole
     # block removed is exactly the pristine upstream form, which the first
     # cohort must accept. The result here stays valid Python, so the rejection
     # is a byte-contract rejection, not a syntax error.
-    line = '        usage["input_tokens"] = getattr(agent, "session_input_tokens", 0)\n'
+    line = '        usage["cache_read_tokens"] = getattr(agent, "session_cache_read_tokens", 0)\n'
     assert line.encode() in data
     installed.write_bytes(data.replace(line.encode(), b""))
     assert topology.source_bytes_0234(tree) is None
 
 
-@requires_measured
 def test_incomplete_closure_fails_closed(tmp_path):
     """Every closure file or nothing: a missing member cannot pass either cohort."""
     root = _root()

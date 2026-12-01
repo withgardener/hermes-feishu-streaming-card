@@ -412,22 +412,23 @@ TOPOLOGY_HASHES = (SOURCE_HASHES, SOURCE_HASHES_0227, SOURCE_HASHES_0230,
 # still name every file of the closed set, so a mixed tree, an unknown upstream
 # build, an extra local edit, or a dropped PATCH-007 block still fails closed.
 #
-# TODO(PATCH-042): re-measure both digests against the Hermes v0.23.4 candidate
-#   tree (branch ``hfc-integration-v0.23.4-hfc5.0.32-prod``,
-#   ``gateway/run_turn_runner.py`` = v0.23.4 bytes + PATCH-007's nine lines after
-#   the HFC ``provider_usage`` block). Clean form = the re-serialised function
-#   source ``_read_023_set_sources`` digests; rendered form = whole-file sha256
-#   of the HFC 5.0.32 render. They are left empty on purpose: an empty digest
-#   can never match, so the closure stays fail-closed (admission_completion
-#   False, compatibility partial) until the candidate exists and the numbers are
-#   measured -- it must never be guessed.
+# Measured (PATCH-042) against the Hermes v0.23.4 candidate tree (branch
+# ``hfc-integration-v0.23.4-hfc5.0.32-prod``, tip dee01d39e0):
+# ``gateway/run_turn_runner.py`` = v0.23.4 bytes (3843440a...) plus PATCH-007's
+# nine lines after the HFC ``provider_usage`` block. Clean form = the
+# owner-removed bytes ``_read_023_set_sources`` digests (identical to the file
+# bytes before the first render, 6da89e86...); rendered form = whole-file
+# sha256 of the HFC 5.0.32 ``decomposed_ownership.render`` output
+# (ffe9993d...). The other twelve members are byte-identical to the published
+# upstream set; a mixed tree, an extra edit or a dropped PATCH-007 block still
+# matches neither cohort and fails closed.
 LOCAL_SOURCE_HASHES_0234: dict[str, str] = {
     **SOURCE_HASHES_0234,
-    "gateway.run_turn_runner": "",
+    "gateway.run_turn_runner": "6da89e86b1fb5d0c02239248f26a15a9fcf92922d4ad3e32ba458715efb08730",
 }
 LOCAL_EXPECTED_RENDERED_HASHES_0234: dict[str, str] = {
     **EXPECTED_RENDERED_HASHES_0234,
-    "gateway/run_turn_runner.py": "",
+    "gateway/run_turn_runner.py": "ffe9993df91ff9c2175e088b7d473fc4eea80d1b81f09eb0c15d5ddf16b89a13",
 }
 
 
@@ -448,7 +449,11 @@ LOCAL_EXPECTED_RENDERED_HASHES_0235: dict[str, str] = {
 
 
 def local_cohort_pending() -> tuple[str, ...]:
-    """LOCAL PATCH (PATCH-042): local-cohort entries whose digests are not measured yet."""
+    """LOCAL PATCH (PATCH-042): local-cohort entries whose digests are not measured yet.
+
+    Both digests are now measured, so this is empty; an entry that is ever
+    emptied again can never match and the cohort fails closed on its own.
+    """
     return tuple(sorted(
         name for name, digest in (
             *LOCAL_SOURCE_HASHES_0234.items(),
@@ -883,10 +888,8 @@ def source_bytes_0234(
         return pair
     # LOCAL PATCH (PATCH-042): the one documented local variant (PATCH-007's nine
     # lines in gateway/run_turn_runner.py). Same whole-file contract; anything
-    # else fails closed. While the digests are still unmeasured the empty strings
-    # cannot match, so this returns None and admission stays fail-closed.
-    if local_cohort_pending():
-        return None
+    # else fails closed -- a cohort whose bytes do not match the pinned digests
+    # (including an empty, unmeasured digest) matches neither set and is refused.
     return _read_023_set_sources(
         root, LOCAL_SOURCE_HASHES_0234,
         (LOCAL_EXPECTED_RENDERED_HASHES_0234,),
