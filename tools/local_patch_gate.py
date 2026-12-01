@@ -78,6 +78,19 @@ def _die(message: str) -> "NoReturn":
     raise SystemExit(2)
 
 
+def _carries_patch_007(root: Path) -> bool:
+    """The documented PATCH-007 block, in the file or its install backup."""
+    marker = b'usage["cache_history"] = ['
+    for name in ("gateway/run_turn_runner.py",
+                 "gateway/run_turn_runner.py.hermes_feishu_card.bak"):
+        try:
+            if marker in (root / name).read_bytes():
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def _checkout(path: str | None, label: str, *, allow_production: bool = False) -> Path:
     if not path:
         _die(f"{label} is required (--{label.replace('_', '-')})")
@@ -91,11 +104,15 @@ def _checkout(path: str | None, label: str, *, allow_production: bool = False) -
             )
         missing = [name for name in (
             "gateway/run_turn_runner.py",
-            "gateway/run_turn_runner.py.hermes_feishu_card.bak",
             "pm/environments.py",
         ) if not (root / name).is_file()]
         if missing:
             _die(f"{root} is not a patched v0.23.4 checkout (missing {missing})")
+        # PATCH-007 sits outside every owned marker, so it is present both before
+        # and after an install: the candidate is a checkout, not an install, and
+        # does not have to carry the ``.hermes_feishu_card.bak`` set.
+        if not _carries_patch_007(root):
+            _die(f"{root} is not the PATCH-007 candidate (documented block absent)")
         try:
             subprocess.run(
                 ["git", "-C", str(root), "cat-file", "-e", "v0.23.4^{commit}"],
