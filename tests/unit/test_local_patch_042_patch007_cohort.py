@@ -205,6 +205,7 @@ def test_rendered_bytes_are_the_published_render_of_those_originals():
     )
 
 
+@requires_measured
 def test_upstream_pair_is_still_accepted(tmp_path):
     """A stock v0.23.4 tree must keep passing through the original cohort."""
     root = _root()
