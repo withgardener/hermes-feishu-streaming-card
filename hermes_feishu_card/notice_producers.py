@@ -203,6 +203,23 @@ def adapter_card_notice_source(kind, caller):
                 values = caller.f_locals
                 ctx = values.get("ctx") or getattr(values.get("self"), "_ctx", None)
                 return True, getattr(ctx, "source", None)
+    elif kind == "heartbeat":
+        # LOCAL PATCH (PATCH-024 on the 5.0.30 ownership contract): the ⏳ family only
+        # becomes a 「运行中」 card when it leaves through the turn-progress producer,
+        # never when arbitrary text merely looks like a heartbeat.
+        for module in ("gateway.run_turn_progress", "gateway.run"):
+            if _at_call_site(caller, module, "_send_status_text", "_edit_progress_message"):
+                return True, None
+    elif kind == "gateway-restart":
+        # LOCAL PATCH (PATCH-024 on the 5.0.30 ownership contract): the ♻ completed /
+        # ♻️ online lines are sent by the restart notifier through the delivery
+        # transport; both frames are the producer. Exact pinned text only (the
+        # classifier already matched it).
+        if (_at_call_site(caller, "gateway.run_notifications_restart", "_deliver_restart_notification")
+                or _at_call_site(caller, "gateway.run_notifications", "_send_home_channel_startup_notifications",
+                                 "_deliver_home_channel_startup_notices")
+                or _at_call_site(caller, "gateway.delivery", "send")):
+            return True, None
     elif kind in {"compression", "context-cap", "session-reset"}:
         if kind != "session-reset" and _at_call_site(caller, "gateway.run", "_send_or_update_status_coro"):
             return True, None
