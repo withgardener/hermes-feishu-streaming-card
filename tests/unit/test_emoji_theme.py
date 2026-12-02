@@ -123,12 +123,16 @@ def test_classic_theme_prefixes_the_live_action_row():
     assert card["header"]["subtitle"]["content"] == "📖 读取文件：render.py"
     # The title keeps its own state glyph: state and action are different facts.
     assert card["header"]["title"]["content"].startswith("⏳")
-    # The content-area tool row is NOT decorated twice.
-    row = next(
+    # LOCAL PATCH (PATCH-012): the local patch removes the always-visible
+    # content-area tool row in every state, so there is no `tool_activity_0`
+    # element left to double-decorate. Upstream asserted that row was not
+    # decorated twice; with the row gone the equivalent contract is that no
+    # tool row carrying the live glyph remains in the body.
+    assert not [
         item for item in card["body"]["elements"]
-        if item.get("element_id") == "tool_activity_0"
-    )
-    assert not row["content"].startswith("📖")
+        if str(item.get("element_id", "")).startswith("tool_activity_")
+        and str(item.get("content", "")).startswith("📖")
+    ]
 
 
 def test_completed_turn_subtitle_is_not_decorated():
@@ -198,7 +202,18 @@ def test_lobster_theme_marks_a_pending_decision():
     )
     card = render_card(session, emoji_theme="lobster", interaction_mode="text")
     title = card["header"]["title"]["content"]
-    assert title.startswith("🛎 待审批："), title
+    # LOCAL PATCH (PATCH-013): the local patch keeps ONLY the concise state
+    # word in the title (the full question stays in the body), so upstream's
+    # "🛎 待审批：<prompt>" reads "🛎 待审批" here. The emoji theme still adds
+    # its pending glyph -- the two changes coexist.
+    assert title == "🛎 待审批", title
+    assert "是否执行该命令？" not in title
+    # classic has no pending glyph, so the state word stays bare there.
+    classic = render_card(session, emoji_theme="classic", interaction_mode="text")
+    assert classic["header"]["title"]["content"] == "待审批"
+    # off is byte-identical to the pre-emoji card.
+    off = render_card(session, emoji_theme="off", interaction_mode="text")
+    assert off["header"]["title"]["content"] == "待审批"
 
 
 def test_phrase_less_tool_gets_a_keyword_glyph_end_to_end():
