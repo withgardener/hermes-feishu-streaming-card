@@ -74,7 +74,9 @@ def test_patch042_siblings_are_scanned_not_named(tmp_path, monkeypatch):
     (repo / "tests" / "unit").mkdir(parents=True)
     candidate = stage / "genuinely-new-stage-dir"
     (candidate / "gateway").mkdir(parents=True)
-    (candidate / "gateway" / "run_turn_runner.py").write_text("# target\n")
+    # _has_patch_carrier judges the documented PATCH-007 block, so the synthetic
+    # tree must carry it (the .bak may hold the pre-install original instead).
+    (candidate / "gateway" / "run_turn_runner.py").write_text(module.PATCH_BYTES.decode() + "# target\n")
     (candidate / "gateway" / "run_turn_runner.py.hermes_feishu_card.bak").write_text("# orig\n")
     monkeypatch.setattr(module, "__file__", str(repo / "tests" / "unit" / "test_x.py"))
     assert module._siblings() == [candidate]
