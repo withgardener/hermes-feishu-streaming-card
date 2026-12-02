@@ -172,11 +172,26 @@ def _is_v0234_checkout(root: Path) -> bool:
     return _has_patch_carrier(root)
 
 
+def _is_0235_subject(root: Path) -> bool:
+    """True for a v0.23.5 candidate: this file pins the v0.23.4 wording/digests."""
+    target = root / TARGET
+    if not target.is_file():
+        return False
+    try:
+        data = target.read_bytes()
+        if HOOK_MARKER in data and (root / BAK).is_file():
+            data = (root / BAK).read_bytes()
+    except OSError:
+        return False
+    return b"# LOCAL PATCH (PATCH-047)" in data
+
+
 def _root() -> Path:
     """The named checkout, else the one unambiguous sibling. Never a production tree.
 
     A name that does not qualify FAILS: falling through to another checkout (the
     live one especially) would report a verdict about a tree nobody asked about.
+    A v0.23.5 subject is skipped instead: the 0235 cohort has its own file.
     """
     checked = _candidates()
     qualifying = [candidate for candidate in checked if _is_v0234_checkout(candidate)]
@@ -190,6 +205,11 @@ def _root() -> Path:
             "to test. Guessing could silently verify the wrong tree."
         )
     if _named():
+        if any(_is_0235_subject(candidate) for candidate in checked):
+            pytest.skip(
+                "subject is the v0.23.5 candidate; the 0235 cohort contract lives in "
+                "test_local_patch_042_patch0235_cohort.py"
+            )
         pytest.fail(
             f"{ENV} (or another explicit target) does not name a {TAG} checkout "
             f"carrying PATCH-007; tried: {tried}. A named target never falls "
