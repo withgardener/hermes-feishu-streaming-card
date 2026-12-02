@@ -435,20 +435,21 @@ LOCAL_EXPECTED_RENDERED_HASHES_0234: dict[str, str] = {
 # Measured (PATCH-042) against the Hermes v0.23.5 candidate tree (branch
 # ``hfc-integration-v0.23.5-hfc5.0.33-prod``, pre-render tip bf47e0af):
 # ``gateway/run_turn_runner.py`` = v0.23.5 bytes (3843440a...) plus PATCH-007's
-# ten lines after the HFC ``provider_usage`` block. Clean form = the
+# ten lines after the HFC ``provider_usage`` block and PATCH-047's twelve lines
+# restoring the agent's provider identity off the card path. Clean form = the
 # owner-removed bytes ``_read_023_set_sources`` digests (identical to the file
-# bytes before the first render, 3f04f653...); rendered form = whole-file
+# bytes before the first render, 0a1c867a...); rendered form = whole-file
 # sha256 of the HFC 5.0.33 ``decomposed_ownership.render`` output
-# (c7ce263a...). The other thirteen members are byte-identical to the published
-# upstream set; a mixed tree, an extra edit or a dropped PATCH-007 block still
-# matches neither cohort and fails closed.
+# (adcd1ee8...). The other thirteen members are byte-identical to the published
+# upstream set; a mixed tree, an extra edit or a dropped PATCH-007/PATCH-047
+# block still matches neither cohort and fails closed.
 LOCAL_SOURCE_HASHES_0235: dict[str, str] = {
     **SOURCE_HASHES_0235,
-    "gateway.run_turn_runner": "3f04f65308a0d9da093b98bd01330ff2c073fca6139b412749849e43917a5157",
+    "gateway.run_turn_runner": "0a1c867a15dc616feed50b0a64ff8f08a90dd699bf34460bf76580324563e65d",
 }
 LOCAL_EXPECTED_RENDERED_HASHES_0235: dict[str, str] = {
     **EXPECTED_RENDERED_HASHES_0235,
-    "gateway/run_turn_runner.py": "c7ce263ae34d094143697d4f5b56fe9c85aef4e057b5bc3f64c9b5cf3289e1c5",
+    "gateway/run_turn_runner.py": "adcd1ee86f270390cb428afc255a109ee434c8a5e37ae7025cd830213dbe4bd7",
 }
 
 
