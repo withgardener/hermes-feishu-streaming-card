@@ -432,19 +432,23 @@ LOCAL_EXPECTED_RENDERED_HASHES_0234: dict[str, str] = {
 }
 
 
-# TODO(PATCH-042, v0.23.5): the same single documented variant for the v0.23.5
-#   cohort (Hermes commit a428f5344f77 + PATCH-007's nine lines). Both digests
-#   stay empty here on purpose -- the v0.23.5 candidate tree is rendered by a
-#   separate job (待渲染后填), and an empty digest can never match, so the
-#   0235 local path stays fail-closed (admission_completion False) until the
-#   numbers are measured. They must never be guessed.
+# Measured (PATCH-042) against the Hermes v0.23.5 candidate tree (branch
+# ``hfc-integration-v0.23.5-hfc5.0.33-prod``, pre-render tip bf47e0af):
+# ``gateway/run_turn_runner.py`` = v0.23.5 bytes (3843440a...) plus PATCH-007's
+# ten lines after the HFC ``provider_usage`` block. Clean form = the
+# owner-removed bytes ``_read_023_set_sources`` digests (identical to the file
+# bytes before the first render, 3f04f653...); rendered form = whole-file
+# sha256 of the HFC 5.0.33 ``decomposed_ownership.render`` output
+# (c7ce263a...). The other thirteen members are byte-identical to the published
+# upstream set; a mixed tree, an extra edit or a dropped PATCH-007 block still
+# matches neither cohort and fails closed.
 LOCAL_SOURCE_HASHES_0235: dict[str, str] = {
     **SOURCE_HASHES_0235,
-    "gateway.run_turn_runner": "",
+    "gateway.run_turn_runner": "3f04f65308a0d9da093b98bd01330ff2c073fca6139b412749849e43917a5157",
 }
 LOCAL_EXPECTED_RENDERED_HASHES_0235: dict[str, str] = {
     **EXPECTED_RENDERED_HASHES_0235,
-    "gateway/run_turn_runner.py": "",
+    "gateway/run_turn_runner.py": "c7ce263ae34d094143697d4f5b56fe9c85aef4e057b5bc3f64c9b5cf3289e1c5",
 }
 
 
